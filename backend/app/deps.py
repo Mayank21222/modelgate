@@ -81,9 +81,12 @@ async def get_auth_context(
     return AuthContext(team=team, api_key=api_key, key_prefix=api_key.key_prefix)
 
 
-async def require_admin(
+DASHBOARD_SCOPES = {"admin", "viewer"}
+
+
+def _decode_dashboard_token(
     request: Request,
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    credentials: HTTPAuthorizationCredentials | None,
 ) -> dict:
     if credentials is None:
         raise HTTPException(
@@ -99,8 +102,30 @@ async def require_admin(
             detail="Administrator session is invalid or expired.",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
-    if payload.get("sub") != "admin":
-        raise HTTPException(status_code=403, detail="Not an administrator session.")
+    scope = payload.get("scope")
+    if payload.get("sub") != scope or scope not in DASHBOARD_SCOPES:
+        raise HTTPException(status_code=403, detail="Not a valid dashboard session.")
+    return payload
+
+
+async def require_dashboard(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> dict:
+    """Allow read-only viewer sessions and administrator sessions."""
+    return _decode_dashboard_token(request, credentials)
+
+
+async def require_admin(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> dict:
+    payload = _decode_dashboard_token(request, credentials)
+    if payload.get("scope") != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Administrator role required for this action.",
+        )
     return payload
 
 

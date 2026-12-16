@@ -35,11 +35,18 @@ def constant_time_equals(left: str, right: str) -> bool:
     return secrets.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
 
 
-def create_admin_token(settings: Settings, subject: str = "admin") -> tuple[str, datetime]:
+def create_admin_token(
+    settings: Settings,
+    subject: str = "admin",
+    scope: str | None = None,
+) -> tuple[str, datetime]:
+    """Issue a short-lived dashboard token for the admin or viewer role."""
+    role = scope or ("admin" if subject == "admin" else subject)
     now = datetime.now(UTC)
     expires = now + timedelta(minutes=settings.admin_token_ttl_minutes)
     payload = {
         "sub": subject,
+        "scope": role,
         "iss": JWT_ISSUER,
         "iat": int(now.timestamp()),
         "exp": int(expires.timestamp()),
@@ -57,7 +64,7 @@ def decode_admin_token(token: str, settings: Settings) -> dict:
         settings.admin_jwt_secret.get_secret_value(),
         algorithms=[JWT_ALGORITHM],
         issuer=JWT_ISSUER,
-        options={"require": ["exp", "sub", "iss"]},
+        options={"require": ["exp", "sub", "iss", "scope"]},
     )
 
 

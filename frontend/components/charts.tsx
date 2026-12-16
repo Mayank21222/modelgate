@@ -18,13 +18,13 @@ import {
 import type { TimeseriesPoint } from "@/lib/types";
 import { formatCurrency, formatLatency, formatNumber } from "@/lib/format";
 
-const ACCENT = "#5eead4";
-const DANGER = "#fb7185";
-const INFO = "#93c5fd";
-const VIOLET = "#c4b5fd";
-const WARN = "#fbbf24";
-const GRID = "#1d2431";
-const AXIS = "#626d80";
+const ACCENT = "var(--color-accent)";
+const DANGER = "var(--color-danger)";
+const INFO = "var(--color-info)";
+const VIOLET = "var(--color-violet)";
+const WARN = "var(--color-warn)";
+const GRID = "var(--color-line)";
+const AXIS = "var(--color-faint)";
 
 function shortTime(value: string, range: string) {
   const date = new Date(value);
@@ -48,7 +48,7 @@ function ChartTooltip({
 }) {
   if (!active || !payload?.length) return null;
   return (
-    <div className="rounded-lg border border-line-strong/70 bg-[#0b0e14]/95 px-3 py-2 shadow-2xl backdrop-blur">
+    <div className="rounded-lg border border-line-strong/70 bg-panel/95 px-3 py-2 shadow-2xl backdrop-blur">
       <p className="mb-1.5 font-mono text-[10px] tracking-wide text-faint">{label}</p>
       <div className="space-y-1">
         {payload.map((entry) => (

@@ -3,7 +3,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { KeyRound, LockKeyhole, LogOut, ShieldCheck } from "lucide-react";
 
-import { api, clearAdminSession, errorMessage, getAdminExpiry, getAdminToken, setAdminSession, SESSION_EVENT } from "@/lib/api";
+import {
+  api,
+  clearAdminSession,
+  errorMessage,
+  getAdminExpiry,
+  getAdminRole,
+  getAdminToken,
+  setAdminSession,
+  SESSION_EVENT,
+  type DashboardRole,
+} from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { Badge, Button, Field } from "@/components/ui";
 
@@ -17,12 +27,14 @@ interface LoginResponse {
 export function useAdminSession() {
   const [token, setToken] = useState<string | null>(null);
   const [expiry, setExpiry] = useState<string | null>(null);
+  const [role, setRole] = useState<DashboardRole | null>(null);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
     const sync = () => {
       setToken(getAdminToken());
       setExpiry(getAdminExpiry());
+      setRole(getAdminRole());
     };
     sync();
     setReady(true);
@@ -35,9 +47,11 @@ export function useAdminSession() {
       method: "POST",
       body: JSON.stringify({ password }),
     });
-    setAdminSession(response.access_token, response.expires_at);
+    const nextRole: DashboardRole = response.scope === "viewer" ? "viewer" : "admin";
+    setAdminSession(response.access_token, response.expires_at, nextRole);
     setToken(response.access_token);
     setExpiry(response.expires_at);
+    setRole(nextRole);
     return response;
   }, []);
 
@@ -45,9 +59,19 @@ export function useAdminSession() {
     clearAdminSession();
     setToken(null);
     setExpiry(null);
+    setRole(null);
   }, []);
 
-  return { token, expiry, ready, isAdmin: Boolean(token), login, logout };
+  return {
+    token,
+    expiry,
+    role,
+    ready,
+    isAdmin: role === "admin",
+    isAuthenticated: Boolean(token && role),
+    login,
+    logout,
+  };
 }
 
 export function AdminLoginCard({
@@ -79,7 +103,7 @@ export function AdminLoginCard({
   return (
     <form onSubmit={submit} className={compact ? "flex flex-wrap items-end gap-2" : "space-y-3"}>
       <div className={compact ? "min-w-[200px] flex-1" : ""}>
-        <Field label="Administrator password" htmlFor="admin-password">
+        <Field label="Dashboard password" htmlFor="admin-password">
           <div className="relative">
             <LockKeyhole className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
             <input
@@ -88,14 +112,14 @@ export function AdminLoginCard({
               autoComplete="current-password"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              placeholder="Enter admin password"
+              placeholder="Admin or viewer password"
               className="input pl-8"
             />
           </div>
         </Field>
       </div>
       <Button type="submit" variant="primary" disabled={submitting || !password} className="h-[34px]">
-        {submitting ? "Signing in…" : "Unlock admin"}
+        {submitting ? "Signing in…" : "Sign in"}
         <KeyRound className="h-3.5 w-3.5" />
       </Button>
       {error ? <p role="alert" className="w-full text-[11.5px] text-danger">{error}</p> : null}
@@ -105,14 +129,17 @@ export function AdminLoginCard({
 
 export function AdminSessionBar({
   isAdmin,
+  role,
   expiry,
   onLogout,
 }: {
   isAdmin: boolean;
+  role?: DashboardRole | null;
   expiry: string | null;
   onLogout: () => void;
 }) {
-  if (!isAdmin) {
+  const viewer = role === "viewer";
+  if (!isAdmin && !viewer) {
     return (
       <Badge tone="neutral" dot>
         READ-ONLY
@@ -121,8 +148,8 @@ export function AdminSessionBar({
   }
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Badge tone="accent" dot>
-        ADMIN SESSION
+      <Badge tone={isAdmin ? "accent" : "neutral"} dot>
+        {isAdmin ? "ADMIN SESSION" : "VIEWER · READ-ONLY"}
       </Badge>
       <span className="font-mono text-[10px] text-faint">expires {formatDate(expiry)}</span>
       <button
@@ -138,13 +165,15 @@ export function AdminSessionBar({
 
 export function AdminGate({
   isAdmin,
+  role,
   expiry,
   onLogin,
   onLogout,
   title = "Administrator access required",
-  description = "The public dashboard is read-only. Creating teams, issuing keys and changing budgets requires the administrator password configured on the backend.",
+  description = "Read-only viewer access needs the viewer password. Creating teams, issuing keys and changing budgets requires the administrator password configured on the backend.",
 }: {
   isAdmin: boolean;
+  role?: DashboardRole | null;
   expiry: string | null;
   onLogin: (password: string) => Promise<unknown>;
   onLogout: () => void;
@@ -161,7 +190,23 @@ export function AdminGate({
             <p className="text-[11px] text-faint">Mutations are enabled and audit-logged.</p>
           </div>
         </div>
-        <AdminSessionBar isAdmin expiry={expiry} onLogout={onLogout} />
+        <AdminSessionBar isAdmin role={role} expiry={expiry} onLogout={onLogout} />
+      </div>
+    );
+  }
+  if (role === "viewer") {
+    return (
+      <div className="panel mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="flex items-center gap-2.5">
+          <LockKeyhole className="h-4 w-4 text-warn" />
+          <div>
+            <p className="text-[12.5px] font-medium text-fg">Read-only viewer session active</p>
+            <p className="text-[11px] text-faint">
+              You can view teams, budgets and keys. Creating, editing and revoking need an administrator session.
+            </p>
+          </div>
+        </div>
+        <AdminSessionBar isAdmin={false} role={role} expiry={expiry} onLogout={onLogout} />
       </div>
     );
   }
@@ -176,7 +221,7 @@ export function AdminGate({
       <div className="px-4 py-3.5">
         <AdminLoginCard onLogin={onLogin} compact />
         <p className="mt-2 font-mono text-[10px] text-faint/80">
-          Admin access is checked on the server. The password is never sent to the browser or returned by the API.
+          Access is checked on the server. Passwords are never stored in the browser or returned by the API.
         </p>
       </div>
     </div>

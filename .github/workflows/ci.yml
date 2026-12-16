@@ -83,6 +83,7 @@ jobs:
           GEMINI_API_KEY=
           POSTGRES_PASSWORD=ci-postgres-password-not-secret
           ADMIN_PASSWORD=ci-admin-password-not-secret
+          VIEWER_PASSWORD=ci-viewer-password-not-secret
           ADMIN_JWT_SECRET=ci-jwt-secret-with-at-least-32-characters
           LITELLM_MASTER_KEY=sk-litellm-ci-master-not-secret
           DEMO_TEAM_KEY=sk-mg-ci-demo-key-not-secret-0123456789
@@ -113,6 +114,7 @@ jobs:
           BASE_URL: http://localhost:3000
           SKIP_SCREENSHOTS: "1"
           ADMIN_PASSWORD: ci-admin-password-not-secret
+          VIEWER_PASSWORD: ci-viewer-password-not-secret
         run: node scripts/ui-smoke.mjs
       - name: Show stack logs on failure
         if: failure()

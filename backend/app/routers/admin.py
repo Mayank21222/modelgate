@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..analytics import team_usage_rows
 from ..budgets import retention_cutoff
 from ..config import Settings
-from ..deps import client_ip, get_session, require_admin
+from ..deps import client_ip, get_session, require_admin, require_dashboard
 from ..model_registry import ModelSpec
 from ..models import ApiKey, AuditLog, LoginAttempt, RequestLog, Team, utcnow
 from ..schemas import (
@@ -114,43 +114,50 @@ async def admin_login(
             status_code=503, detail="Sign-in temporarily unavailable (Redis down)."
         ) from exc
 
-    success = constant_time_equals(payload.password, settings.admin_password.get_secret_value())
-    session.add(LoginAttempt(ip=ip, success=success))
+    scope: str | None = None
+    if constant_time_equals(payload.password, settings.admin_password.get_secret_value()):
+        scope = "admin"
+    elif settings.viewer_configured and constant_time_equals(
+        payload.password, settings.viewer_password.get_secret_value()
+    ):
+        scope = "viewer"
+    success = scope is not None
+    session.add(LoginAttempt(ip=ip, success=success, scope=scope))
     await session.commit()
 
     if not success:
-        logger.warning("Admin sign-in failed", extra={"ip": ip})
-        raise HTTPException(status_code=401, detail="Incorrect administrator password.")
+        logger.warning("Dashboard sign-in failed", extra={"ip": ip})
+        raise HTTPException(status_code=401, detail="Incorrect sign-in password.")
 
     try:
         await redis.delete(global_throttle_key, ip_throttle_key)
     except RedisError:
         pass
-    token, expires = create_admin_token(settings)
+    token, expires = create_admin_token(settings, subject=scope, scope=scope)
     async with request.app.state.sessionmaker() as audit_session:
         await _audit(
             audit_session,
-            actor="admin",
-            action="admin.login",
+            actor=scope,
+            action="admin.login" if scope == "admin" else "viewer.login",
             target_type="session",
             target_id=None,
-            detail={"ip": ip},
+            detail={"ip": ip, "scope": scope},
         )
         await audit_session.commit()
-    logger.info("Admin signed in", extra={"ip": ip})
+    logger.info("Dashboard signed in", extra={"ip": ip, "scope": scope})
     return {
         "access_token": token,
         "token_type": "bearer",
         "expires_at": iso_utc(expires),
-        "scope": "admin",
+        "scope": scope,
     }
 
 
 @router.get("/api/admin/session")
-async def admin_session(principal: dict = Depends(require_admin)):
+async def admin_session(principal: dict = Depends(require_dashboard)):
     return {
         "authenticated": True,
-        "scope": "admin",
+        "scope": principal["scope"],
         "expires_at": iso_utc(datetime.fromtimestamp(principal["exp"], UTC)),
     }
 

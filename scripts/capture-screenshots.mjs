@@ -176,6 +176,7 @@ async function login() {
       const data = await response.json();
       sessionStorage.setItem("modelgate.admin.token", data.access_token);
       sessionStorage.setItem("modelgate.admin.expiry", data.expires_at);
+      sessionStorage.setItem("modelgate.admin.role", data.scope || "admin");
       return true;
     })()`,
     true,
@@ -210,6 +211,17 @@ try {
     await navigate(path, wait);
     await capture(name);
   }
+
+  await navigate("/", 4500);
+  await evaluate(
+    `(() => { const button = [...document.querySelectorAll("button")].find((item) => item.getAttribute("aria-label") === "Switch to light theme"); if (button) button.click(); return Boolean(button); })()`,
+  );
+  await sleep(600);
+  await capture("light-overview");
+  await evaluate(
+    `(() => { const button = [...document.querySelectorAll("button")].find((item) => item.getAttribute("aria-label") === "Switch to dark theme"); if (button) button.click(); return Boolean(button); })()`,
+  );
+  await sleep(400);
 
   await navigate("/playground", 4000);
   await evaluate(

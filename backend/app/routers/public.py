@@ -22,7 +22,7 @@ from ..analytics import (
     team_usage_rows,
     timeseries,
 )
-from ..deps import get_session, require_admin
+from ..deps import get_session, require_dashboard
 from ..litellm_client import LiteLLMClient
 from ..model_registry import ModelSpec, registry_to_public
 from ..models import Team
@@ -38,7 +38,7 @@ BUCKET_FOR_RANGE = {"1h": 300, "24h": 3600, "7d": 86_400, "30d": 86_400}
 async def get_overview(
     request: Request,
     session: AsyncSession = Depends(get_session),
-    principal: dict = Depends(require_admin),
+    principal: dict = Depends(require_dashboard),
 ):
     registry: dict[str, ModelSpec] = request.app.state.registry
     data = await overview(session, registry)
@@ -51,7 +51,7 @@ async def get_overview(
 async def get_timeseries(
     request: Request,
     session: AsyncSession = Depends(get_session),
-    principal: dict = Depends(require_admin),
+    principal: dict = Depends(require_dashboard),
     time_range: str = Query(default="24h", alias="range", pattern="^(1h|24h|7d|30d)$"),
 ):
     label, start, end = resolve_range(time_range)
@@ -66,7 +66,7 @@ async def get_timeseries(
 @router.get("/api/analytics/breakdown")
 async def get_breakdown(
     session: AsyncSession = Depends(get_session),
-    principal: dict = Depends(require_admin),
+    principal: dict = Depends(require_dashboard),
     time_range: str = Query(default="7d", alias="range", pattern="^(1h|24h|7d|30d)$"),
 ):
     label, start, end = resolve_range(time_range)
@@ -78,7 +78,7 @@ async def get_breakdown(
 async def get_logs(
     request: Request,
     session: AsyncSession = Depends(get_session),
-    principal: dict = Depends(require_admin),
+    principal: dict = Depends(require_dashboard),
     time_range: str = Query(default="24h", alias="range", pattern="^(1h|24h|7d|30d)$"),
     team_id: str | None = None,
     model: str | None = None,
@@ -119,7 +119,7 @@ async def get_logs(
 @router.get("/api/teams")
 async def get_teams(
     session: AsyncSession = Depends(get_session),
-    principal: dict = Depends(require_admin),
+    principal: dict = Depends(require_dashboard),
 ):
     teams = list(
         (await session.execute(select(Team).order_by(Team.created_at.asc()))).scalars().all()
@@ -134,7 +134,7 @@ async def get_teams(
 async def get_models(
     request: Request,
     session: AsyncSession = Depends(get_session),
-    principal: dict = Depends(require_admin),
+    principal: dict = Depends(require_dashboard),
 ):
     settings = request.app.state.settings
     registry: dict[str, ModelSpec] = request.app.state.registry

@@ -10,23 +10,23 @@ Docker stack on this machine.
 # Backend
 cd backend
 .venv/bin/pytest -q
-# 53 passed, 2 skipped
+# 58 passed, 2 skipped
 
 .venv/bin/ruff check app tests
 .venv/bin/ruff format --check app tests
-# All checks passed! / 31 files already formatted
+# All checks passed! / 33 files already formatted
 
 # Frontend
 cd ../frontend
 npm test
-# 4 passing Node tests
+# 5 passing Node tests
 npm run typecheck
 npm run build
 # compiled successfully; type check passed
 
 cd ..
 ./scripts/ui-smoke.mjs
-# 46/46 UI checks passed
+# 54/54 UI checks passed with VIEWER_PASSWORD set
 ```
 
 The two skips are the opt-in live Gemini tests. Real Redis integration tests run by default when Redis is reachable; CI supplies a Redis service:
@@ -49,10 +49,12 @@ REDIS_URL=redis://localhost:6379/15 .venv/bin/pytest -q tests/test_redis_integra
 | `tests/test_contracts.py` | 3 | Public payload contracts: provider labels, privacy flags, honest single-provider routing note, cost methodology |
 | `tests/test_config.py` | 2 | Platform database URL normalization (`postgres://` → `postgresql+asyncpg://`) |
 | `tests/test_security_and_budgets.py` | 14 | Read-endpoint auth, rotating-header login throttle, startup secret rejection, retention-safe spend, rejected-request quotas, atomic budget reservation, gauge cleanup, analytics/log filters |
+| `tests/test_roles.py` | 3 | Read-only viewer login and reads, viewer mutation/audit denials, optional viewer password, placeholder/short/same-as-admin validation |
+| `tests/test_migrations.py` | 2 | Versioned migrations apply once; legacy `login_attempts` table gains the role column |
 | `tests/test_live_gemini.py` | 2 (both skip by default) | Opt-in real Gemini round trip |
 | `tests/test_redis_integration.py` | 2 | Real Redis Lua token bucket and refill; run locally and in CI |
-| `frontend/tests/api.test.mjs` | 4 | Node tests for admin session storage, expiry, token attachment and `401` sign-out |
-| `scripts/ui-smoke.mjs` | 46 browser checks | Sign-in gate, unauthenticated playground rejection, sign-in, all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry and recovery, dropdown mouse+keyboard behaviour, Clear filters, modal focus, Reset flow, mobile nav, console errors |
+| `frontend/tests/api.test.mjs` | 5 | Node tests for admin/viewer session storage, expiry, role retention, token attachment and `401` sign-out |
+| `scripts/ui-smoke.mjs` | 54 browser checks with `VIEWER_PASSWORD` (48 without) | Sign-in gate, unauthenticated playground rejection, sign-in, theme toggle and restore, all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry and recovery, dropdown mouse+keyboard behaviour, Clear filters, modal focus, Reset flow, mobile nav, viewer sign-in/read-only role/playground denial, console errors |
 
 Backend unit tests use SQLite and `fakeredis`, so they are deterministic and need no
 provider key or running stack. The Redis integration tests use a real Redis when
@@ -65,11 +67,12 @@ The suite deliberately locks in promises that are easy to drift:
 - Public model payloads label every model `Google Gemini` and describe the
   fallback as model-level, not multi-vendor.
 - Public settings state that prompts and completions are not stored.
-- Dashboard read endpoints reject calls without an admin token (`401`).
+- Dashboard read endpoints reject calls without a session (`401`). A viewer token can read but gets `403` on mutations, audit and playground.
 - Login throttling cannot be bypassed by rotating `X-Forwarded-For` or `CF-Connecting-IP`.
 - Placeholder, missing and previously public secrets stop startup.
 - Pruning old request logs never resets monthly spend; rejected requests never consume daily quota.
 - Concurrent requests reserve budget under a row lock; failed streams still charge estimated partial cost and write a log row even after client disconnect.
+- Startup migrations run once and are recorded in `schema_migrations`; older login tables are upgraded without losing rows.
 
 ## 3. Scripted end-to-end proof
 
@@ -97,11 +100,12 @@ Run on 2026-12-16 against the latest Production deployment (<https://modelgate-z
 | Check | Command | Result |
 | --- | --- | --- |
 | Page routes | `curl` on `/`, `/playground`, `/models`, `/teams`, `/usage`, `/logs`, `/settings`, `/does-not-exist` | `200` for every dashboard page, `404` for the custom not-found page |
-| Full browser UI smoke | `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs` | `46/46` checks passed, 0 exceptions, 0 console errors; includes sign-in gate, unauthenticated playground rejection, sign-in, custom 404 and Overview retry recovery |
+| Full browser UI smoke | `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs` | `54/54` checks passed, 0 exceptions, 0 console errors; includes sign-in gate, unauthenticated playground rejection, theme toggle, viewer role checks, custom 404 and Overview retry recovery |
 | Unauthenticated read APIs | `curl` on `/api/overview`, `/api/logs`, `/api/teams`, `/api/models`, `/api/analytics/*` | `401` Administrator sign-in required |
-| Server-side playground route | `POST /api/playground` without session / with admin session | `401` without session / `200` with session, `mode=live`, `served_model=gemini/gemini-2.5-flash`, `provider=google` |
+| Server-side playground route | `POST /api/playground` without session / with viewer session / with admin session | `401` without session / `403 admin_role_required` for viewer / `200` for admin, `mode=live`, `served_model=gemini/gemini-2.5-flash`, `provider=google` |
 | Rotated demo key | request with the old public default key | `401 revoked_api_key`; key marked revoked |
-| Local live dashboard | `./scripts/ui-smoke.mjs` | `46/46` checks passed; sidebar shows *All systems nominal / LIVE* |
+| Local live dashboard | `./scripts/ui-smoke.mjs` | `54/54` checks passed; sidebar shows *All systems nominal / LIVE*; viewer sees read-only controls |
+| Tunnel recovery | `./scripts/tunnel-sync.sh --check` | `200` ready; script reports the healthy tunnel URL |
 | Full scripted demo against the public API | `API_URL=<public API> ./scripts/demo.py` | normal, fallback, `429 Retry-After`, `402 budget_exceeded`, metrics present |
 | Degraded state | stop the tunnel and reload | *"Dashboard cannot reach the gateway API"* banner with the API URL and a retry button |
 
@@ -116,7 +120,7 @@ staying up.
 
 - backend: Redis service container, `REDIS_URL` set so real Redis integration tests run, `ruff check`, `ruff format --check`, `pytest`
 - frontend: `npm ci`, `npm test` (Node tests), `npm run typecheck`, `npm run build`
-- browser-smoke: starts postgres, redis, litellm, api and frontend with test-only demo secrets and runs `node scripts/ui-smoke.mjs` with Chrome (`46` checks, screenshots skipped)
+- browser-smoke: starts postgres, redis, litellm, api and frontend with test-only admin and viewer secrets and runs `node scripts/ui-smoke.mjs` with Chrome (`54` checks, screenshots skipped)
 - container: build `backend/Dockerfile`
 
 CI does not call Gemini; live provider tests remain opt-in local checks.
@@ -137,7 +141,11 @@ Checklist and observed results (live mode, 2026-12-16):
 | --- | --- | --- |
 | Health | `curl localhost:8000/api/health` | `200`, database `ok`, limits `connected`, model service `reachable`, Gemini key `configured` |
 | Read APIs require sign-in | `GET /api/teams` and other dashboard read routes without token | `401` for each route |
-| Playground requires sign-in | `POST /api/playground` without Authorization / with admin token | `401 admin_session_required` / `200` |
+| Viewer role is read-only | viewer login; `GET /api/teams`; `POST /api/teams`; `GET /api/audit` | login `200 scope=viewer`; read `200`; mutation and audit `403` |
+| Playground role check | `POST /api/playground` without token / viewer token / admin token | `401 admin_session_required` / `403 admin_role_required` / `200` |
+| Schema migrations | `select version, name from schema_migrations` after restart | `1 baseline schema`, `2 login attempt role scope`; `login_attempts.scope` exists |
+| Theme toggle | click Light/Dark button on Overview | `data-theme=light` with light background, then returns to dark; preference stored per browser |
+| Tunnel recovery | `./scripts/tunnel-sync.sh --check` | reports healthy tunnel; repair path starts `cloudflared` and updates `.env` when needed |
 | Auth rejects unknown keys | `POST /v1/chat/completions` with `Bearer sk-mg-invalid` | `401 invalid_api_key` |
 | Rotated demo key | old public default key vs configured key | `401` for old key; configured key works; old key marked revoked |
 | Secret startup check | start API with placeholder or old public secrets | Startup fails with variable names only, no secret values |
@@ -168,8 +176,9 @@ and live API checks in section 3.
 
 | File | What it shows |
 | --- | --- |
-| `login.png` | Administrator sign-in gate shown before any dashboard data loads |
+| `login.png` | Dashboard sign-in gate shown before any dashboard data loads |
 | `overview.png` | Live mode, traffic, spend, model health, request flow |
+| `light-overview.png` | Overview with the light theme enabled |
 | `playground-response.png` | Real Gemini reply with provider, tokens, estimated cost and routing timeline |
 | `playground-fallback.png` | Simulated outage answered by the backup model |
 | `models.png` | Model names, underlying deployments, backup paths, retry policy |
@@ -179,6 +188,7 @@ and live API checks in section 3.
 | `logs-detail.png` | Metadata detail for one request |
 | `settings.png` | Health checks, privacy guarantees, server reference |
 | `grafana.png` | Provisioned Grafana dashboard (local observability stack) |
+| `ui-light-overview.png` | Light theme captured by the UI smoke test while the light theme is active |
 | `ui-dropdown-logs.png` | Styled Logs filter dropdown with icons, hints, selected mark and option count |
 | `ui-dropdown-playground.png` | Playground model menu with descriptions and the test-model badge |
 | `ui-dropdown-mobile.png` | Mobile dropdown staying inside the 390px viewport |
@@ -196,16 +206,19 @@ docker compose up -d --build frontend
 
 # Smoke test against the deployed dashboard (skip screenshot writes)
 BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs
-# optional overrides: BASE_URL, API_URL, ADMIN_PASSWORD, CHROME_PATH, OUT_DIR
+# optional overrides: BASE_URL, API_URL, ADMIN_PASSWORD, VIEWER_PASSWORD, CHROME_PATH, OUT_DIR
 ```
 
-The UI smoke test covers 46 checks: sign-in gate, unauthenticated playground
-rejection, admin sign-in, page render and skip link on all seven pages,
+The UI smoke test covers 54 checks when `VIEWER_PASSWORD` is set (48 without
+it): sign-in gate, unauthenticated playground rejection, admin sign-in, theme
+toggle to light and back to dark, page render and skip link on all seven pages,
 desktop horizontal overflow, a custom 404 page, the Overview retry state when
 its API call is blocked and recovery after Retry, dropdown open/select/close by
 mouse and keyboard, the Logs Clear filters action, modal focus and Escape,
 Playground Reset restoring the sample prompt, mobile navigation and dropdown
-bounds at 390px, and zero uncaught exceptions or console errors.
+bounds at 390px, sign out, viewer sign-in, hidden Playground navigation,
+read-only Teams page, blocked Playground page and `403` from the Playground
+route for viewer sessions, and zero uncaught exceptions or console errors.
 
 Security and accounting checks added in the hardening pass:
 
@@ -217,19 +230,22 @@ Security and accounting checks added in the hardening pass:
 - One request reserves a daily slot and estimated maximum cost under a row lock; actual cost settles afterwards so concurrent calls cannot overshoot the budget.
 - Failed streams charge estimated partial tokens and cost; cancelled streams finalize logging in tracked background tasks so rows are not lost.
 - The active-request gauge is owned by ASGI middleware and always returns to zero after success, rejection, stream failure or disconnect.
+- Dashboard reads accept admin or read-only viewer tokens; mutations, audit and Playground reject viewers with `403`.
+- Viewer passwords are optional and validated for length, placeholders and difference from the admin password.
 - Playground calls require an admin session and have a 10-requests/minute per-visitor limit in the Next.js route.
+- Versioned startup migrations record applied steps; legacy login tables are upgraded in place.
 - `team.create` and `key.create` audit rows store the real target UUID; null updates to required team fields return `422`; duplicate slugs return `409`.
 
 ## 7. Known gaps
 
 - No load test, chaos test, full Playwright suite, visual regression baseline or
-  coverage threshold. Browser behaviour is covered by the 46-check
-  headless-Chrome smoke script and four Node tests for the API client.
-- Live-provider Gemini tests are opt-in and skipped in the default 53-test run;
+  coverage threshold. Browser behaviour is covered by the 54-check
+  headless-Chrome smoke script and five Node tests for the API client.
+- Live-provider Gemini tests are opt-in and skipped in the default 58-passing-test run;
   real Redis integration tests run locally and in CI.
 - CI launches Chrome against a Docker demo stack and provides Redis, but does not
   call Gemini or enforce a coverage threshold.
 - Public deployment requires a backend host and payment/plan approval; see
-  `docs/DEPLOYMENT.md`.
+  `docs/DEPLOYMENT.md`. The tunnel helper mitigates the quick tunnel but is not a permanent host.
 - Token counts in demo mode come from a local estimator and are approximate.
-- The dashboard has one dark theme and no translation layer.
+- The dashboard has dark and light themes; there is no translation layer.

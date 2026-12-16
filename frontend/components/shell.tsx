@@ -9,6 +9,7 @@ import {
   ChartColumn,
   KeyRound,
   LayoutDashboard,
+  LogOut,
   Menu,
   ScrollText,
   Settings,
@@ -22,13 +23,21 @@ import { API_URL } from "@/lib/api";
 import { cn } from "@/lib/format";
 import { useHealth } from "@/lib/use-health";
 import { AdminLoginCard, useAdminSession } from "@/components/admin";
+import { ThemeToggle } from "@/components/theme";
 
-const NAV = [
+type NavItem = {
+  href: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  adminOnly?: boolean;
+};
+
+const NAV: { label: string; items: NavItem[] }[] = [
   {
     label: "Monitor",
     items: [
       { href: "/", label: "Overview", icon: LayoutDashboard },
-      { href: "/playground", label: "Playground", icon: SquareTerminal },
+      { href: "/playground", label: "Playground", icon: SquareTerminal, adminOnly: true },
       { href: "/logs", label: "Request logs", icon: ScrollText },
     ],
   },
@@ -49,12 +58,12 @@ const UTILITY = { href: "/settings", label: "Settings", icon: Settings };
 
 function LogoMark() {
   return (
-    <span className="relative grid h-8 w-8 place-items-center rounded-lg border border-accent/25 bg-gradient-to-br from-accent/25 to-accent/5 shadow-[0_0_24px_-8px_rgb(94_234_212/0.55)]">
+    <span className="relative grid h-8 w-8 place-items-center rounded-lg border border-accent/25 bg-gradient-to-br from-accent/25 to-accent/5 text-accent shadow-[0_0_24px_-8px_rgb(94_234_212/0.55)]">
       <svg viewBox="0 0 24 24" className="h-4.5 w-4.5" fill="none" aria-hidden>
-        <path d="M4 18V9.5a3.5 3.5 0 0 1 3.5-3.5H12" stroke="#5eead4" strokeWidth="1.7" strokeLinecap="round" />
-        <path d="M20 6v8.5a3.5 3.5 0 0 1-3.5 3.5H12" stroke="#5eead4" strokeWidth="1.7" strokeLinecap="round" />
-        <path d="M8.5 12h7" stroke="#5eead4" strokeWidth="1.7" strokeLinecap="round" />
-        <circle cx="12" cy="12" r="1.4" fill="#5eead4" />
+        <path d="M4 18V9.5a3.5 3.5 0 0 1 3.5-3.5H12" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+        <path d="M20 6v8.5a3.5 3.5 0 0 1-3.5 3.5H12" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+        <path d="M8.5 12h7" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+        <circle cx="12" cy="12" r="1.4" fill="currentColor" />
       </svg>
     </span>
   );
@@ -196,6 +205,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+  const navGroups = NAV.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !item.adminOnly || admin.isAdmin),
+  }));
 
   const renderSidebar = (mobile = false) => (
     <div className="flex h-full flex-col">
@@ -211,7 +224,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </div>
 
       <nav aria-label="Main navigation" className="flex-1 space-y-5 overflow-y-auto px-2.5 pt-2 pb-4">
-        {NAV.map((group) => (
+        {navGroups.map((group) => (
           <div key={group.label}>
             <p className="px-2.5 pb-1.5 font-mono text-[9px] font-medium tracking-[0.16em] text-faint/80 uppercase">
               {group.label}
@@ -232,6 +245,19 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
       <div className="space-y-2 border-t border-line p-2.5">
         <NavLink {...UTILITY} active={isActive(UTILITY.href)} onClick={() => setMobileOpen(false)} />
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-line/80 bg-raised/50 px-2.5 py-1.5">
+          <span className="font-mono text-[9px] tracking-[0.1em] text-faint uppercase">
+            {admin.isAdmin ? "ADMIN SESSION" : "READ-ONLY VIEWER"}
+          </span>
+          <button
+            type="button"
+            onClick={admin.logout}
+            className="focus-ring inline-flex items-center gap-1 rounded border border-line-strong/60 px-1.5 py-0.5 font-mono text-[9.5px] text-muted transition hover:text-danger"
+          >
+            <LogOut className="h-2.5 w-2.5" /> sign out
+          </button>
+        </div>
+        <ThemeToggle />
         <HealthPill />
         <p className="px-1 font-mono text-[9px] leading-relaxed tracking-wide text-faint/70">
           ModelGate · Gemini
@@ -247,12 +273,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
   if (!admin.ready) {
     return (
       <div className="grid min-h-screen place-items-center px-4 text-[12px] text-faint">
-        Checking administrator session…
+        Checking dashboard session…
       </div>
     );
   }
 
-  if (!admin.isAdmin) {
+  if (!admin.isAuthenticated) {
     return (
       <div className="flex min-h-screen items-center justify-center px-4">
         <main id="main-content" tabIndex={-1} className="w-full max-w-md outline-none">
@@ -261,21 +287,24 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <LogoMark />
               <div className="leading-tight">
                 <h1 className="text-[15px] font-semibold tracking-[-0.01em] text-fg">
-                  Administrator sign-in
+                  Dashboard sign-in
                 </h1>
                 <p className="mt-0.5 font-mono text-[9px] tracking-[0.14em] text-faint uppercase">
                   ModelGate dashboard
                 </p>
               </div>
+              <div className="ml-auto">
+                <ThemeToggle compact />
+              </div>
             </div>
             <div className="space-y-3 px-5 py-5">
               <p className="text-[12px] leading-relaxed text-muted">
-                Team budgets, key prefixes, request logs and analytics require an administrator
-                session. Sign in to open the dashboard.
+                Team budgets, key prefixes, request logs and analytics require a dashboard
+                session. Sign in as administrator or read-only viewer.
               </p>
               <AdminLoginCard onLogin={admin.login} />
               <p className="font-mono text-[9.5px] leading-relaxed text-faint">
-                THE PASSWORD IS CHECKED ON THE SERVER · SESSION ENDS WHEN THE TAB CLOSES
+                ACCESS IS CHECKED ON THE SERVER · SESSION ENDS WHEN THE TAB CLOSES
               </p>
             </div>
           </div>

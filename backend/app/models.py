@@ -162,6 +162,7 @@ class LoginAttempt(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     ip: Mapped[str | None] = mapped_column(String(64))
     success: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    scope: Mapped[str | None] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
 

@@ -29,6 +29,7 @@ globalThis.fetch = async () => new Response("{}", { status: 200 });
 const {
   api,
   clearAdminSession,
+  getAdminRole,
   getAdminToken,
   setAdminSession,
   SESSION_EVENT,
@@ -44,8 +45,18 @@ test("admin session is stored and read from session storage", () => {
 
 test("expired admin sessions are ignored", () => {
   clearAdminSession();
-  setAdminSession("expired-token", "2000-01-01T00:00:00Z");
+  setAdminSession("expired-token", "2000-01-01T00:00:00Z", "viewer");
   assert.equal(getAdminToken(), null);
+  assert.equal(getAdminRole(), null);
+});
+
+test("viewer sessions keep their read-only role", () => {
+  clearAdminSession();
+  setAdminSession("viewer-token", "2099-01-01T00:00:00Z", "viewer");
+  assert.equal(getAdminToken(), "viewer-token");
+  assert.equal(getAdminRole(), "viewer");
+  clearAdminSession();
+  assert.equal(getAdminRole(), null);
 });
 
 test("dashboard API calls attach the admin token automatically", async () => {

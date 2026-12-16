@@ -5,6 +5,9 @@ export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:800
 
 const TOKEN_KEY = "modelgate.admin.token";
 const EXPIRY_KEY = "modelgate.admin.expiry";
+const ROLE_KEY = "modelgate.admin.role";
+
+export type DashboardRole = "admin" | "viewer";
 
 export const SESSION_EVENT = "modelgate:session-changed";
 
@@ -42,15 +45,28 @@ export function getAdminToken(): string | null {
   if (token && expiry && new Date(expiry).getTime() < Date.now()) {
     window.sessionStorage.removeItem(TOKEN_KEY);
     window.sessionStorage.removeItem(EXPIRY_KEY);
+    window.sessionStorage.removeItem(ROLE_KEY);
     return null;
   }
   return token;
 }
 
-export function setAdminSession(token: string, expiresAt: string) {
+export function getAdminRole(): DashboardRole | null {
+  if (typeof window === "undefined") return null;
+  if (!getAdminToken()) return null;
+  const role = window.sessionStorage.getItem(ROLE_KEY);
+  return role === "viewer" ? "viewer" : "admin";
+}
+
+export function setAdminSession(
+  token: string,
+  expiresAt: string,
+  role: DashboardRole = "admin",
+) {
   if (typeof window === "undefined") return;
   window.sessionStorage.setItem(TOKEN_KEY, token);
   window.sessionStorage.setItem(EXPIRY_KEY, expiresAt);
+  window.sessionStorage.setItem(ROLE_KEY, role === "viewer" ? "viewer" : "admin");
   notifySessionChanged();
 }
 
@@ -58,6 +74,7 @@ export function clearAdminSession() {
   if (typeof window === "undefined") return;
   window.sessionStorage.removeItem(TOKEN_KEY);
   window.sessionStorage.removeItem(EXPIRY_KEY);
+  window.sessionStorage.removeItem(ROLE_KEY);
   notifySessionChanged();
 }
 
@@ -84,8 +101,8 @@ export async function api<T>(
   const headers = new Headers(init.headers);
   if (!headers.has("Content-Type") && init.body) headers.set("Content-Type", "application/json");
   const token = getAdminToken();
-  // Dashboard read and write endpoints require the admin session. Attach it to
-  // every API call when present; the login endpoint simply ignores it.
+  // Dashboard read and write endpoints require the dashboard session. Attach it
+  // to every API call when present; the login endpoint simply ignores it.
   if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
   const response = await fetch(`${API_URL}${path}`, {
     ...init,

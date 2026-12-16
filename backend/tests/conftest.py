@@ -30,6 +30,7 @@ def make_settings(tmp_path, **overrides) -> Settings:
         "otel_enabled": False,
         "metrics_enabled": True,
         "admin_password": "correct-horse-battery-staple",
+        "viewer_password": "",
         "admin_jwt_secret": "test-jwt-secret-with-at-least-32-bytes",
         "litellm_base_url": "http://litellm.test",
         "litellm_master_key": "sk-litellm-test-master",

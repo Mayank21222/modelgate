@@ -31,6 +31,9 @@ pnpm-debug.log*
 .vscode/
 *.swp
 
+# Local tunnel runtime files
+.tunnel/
+
 # Local data
 *.db
 *.sqlite3

@@ -21,8 +21,10 @@ No public deployment or multi-vendor redundancy is claimed.
 | Inspectable behaviour | Every response carries request and trace IDs plus routing metadata; logs, Prometheus metrics, Jaeger traces and a Grafana dashboard are provisioned. |
 | Honest demo mode | With no Gemini key the same control plane runs and returns clearly labelled local replies with `mode=demo`, cost `$0` and `cost_source=demo`. |
 
-Non-goals: billing, signup, OAuth, per-user RBAC, prompt storage, evaluation
-pipelines, multi-region active-active, or independent multi-provider failover.
+Non-goals: billing, signup, OAuth, per-user accounts or fine-grained RBAC (there
+is one admin role and an optional read-only viewer role), prompt storage,
+evaluation pipelines, multi-region active-active, or independent multi-provider
+failover.
 
 ---
 
@@ -156,21 +158,22 @@ remain on `/metrics`.
 1. **Browser → dashboard/API.** The browser is untrusted. It never receives
    `GEMINI_API_KEY`, `LITELLM_MASTER_KEY`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`
    or a full team key. `NEXT_PUBLIC_*` values are public by definition. The
-   dashboard shows a sign-in gate first; overview, analytics, logs, teams and
-   models require the short-lived admin JWT. Only health, settings and meta
+   dashboard shows a sign-in gate first. Overview, analytics, logs, teams and
+   models accept an admin JWT or an optional read-only viewer JWT. Mutations,
+   audit and Playground require the admin role. Only health, settings and meta
    remain public.
 2. **Dashboard server → API.** Only `/api/playground` holds `MODELGATE_DEMO_KEY`.
-   It verifies the caller's admin token against `/api/admin/session`, enforces
-   a 10-requests/minute per-visitor limit, and forwards a deliberately narrow
-   payload and a fixed model allow-list.
+   It checks the caller's role against `/api/admin/session` (viewer sessions get
+   `403`), enforces a 10-requests/minute per-visitor limit, and forwards a
+   deliberately narrow payload and a fixed model allow-list.
 3. **API → LiteLLM.** Authenticated with the LiteLLM master key. The browser
    cannot choose `api_base`, `api_key`, `mock_response` or arbitrary headers;
    unknown request fields are ignored by Pydantic.
 4. **LiteLLM → Gemini.** The provider key exists only in the API/LiteLLM
    containers (Compose passes it to those two services).
-5. **Admin → API.** A password-derived short-lived token stored in
-   `sessionStorage`; mutations are also written to an audit table. Login
-   throttling uses atomic Redis Lua counters for both the client IP and a
+5. **Admin or viewer → API.** A password-derived short-lived token is stored in
+   `sessionStorage` with an `admin` or `viewer` scope. Mutations are audit-logged.
+   Login throttling uses atomic Redis Lua counters for both the client IP and a
    global bucket; the API ignores the caller-controlled left-most
    `X-Forwarded-For` value and uses `CF-Connecting-IP` only when Cloudflare set it.
 
@@ -259,10 +262,11 @@ replaced.
 | --- | --- | --- |
 | `app/main.py` | App factory, middleware (active-request gauge), exception handlers, lifespan, retention loop, `/metrics` | `create_app`, `request_context`, `GatewayActiveRequestsMiddleware`, `_retention_loop` |
 | `app/config.py` | Typed settings, mode resolution, strict startup validation | `Settings`, `effective_mode`, `validate_for_startup` |
-| `app/deps.py` | Key authentication, team allow-list, DI for session/limiter/LiteLLM | `get_auth_context`, `get_session`, `team_allowed_models` |
+| `app/deps.py` | Key authentication, dashboard role checks, team allow-list, DI | `get_auth_context`, `require_dashboard`, `require_admin`, `team_allowed_models` |
 | `app/routers/gateway.py` | `/v1/chat/completions`, `/v1/models`, demo/live branches, streaming | `chat_completions`, `_reject`, `_demo_meta` |
 | `app/routers/admin.py` | Login, team/key mutations, audit, pruning | `/api/admin/login`, `/api/teams`, `/api/keys/{id}/revoke` |
-| `app/routers/public.py` | Admin-protected dashboard read APIs and public health/settings | `/api/overview`, `/api/logs`, `/api/models`, `/api/health` |
+| `app/routers/public.py` | Session-protected dashboard read APIs (admin/viewer) and public health/settings | `/api/overview`, `/api/logs`, `/api/models`, `/api/health` |
+| `app/db.py` | Engine setup and versioned startup migrations | `MIGRATIONS`, `run_migrations`, `init_db` |
 | `app/gateway_helpers.py` | Payload building, cost resolution, routing timeline, log persistence, error envelope | `upstream_payload`, `resolve_cost`, `persist_log`, `build_routing` |
 | `app/litellm_client.py` | Thin async LiteLLM client, header parsing, error normalization | `LiteLLMClient`, `parse_upstream_meta`, `normalize_upstream_error` |
 | `app/rate_limit.py` | Redis token bucket Lua script | `TokenBucketLimiter.consume` |
@@ -271,7 +275,7 @@ replaced.
 | `app/model_registry.py` | Public alias registry and local price table | `build_model_registry`, `registry_to_public` |
 | `app/observability.py` | Prometheus counters/histograms and OTel setup | `record_request_metrics`, `setup_tracing` |
 | `app/logging_config.py` | JSON logs with request/trace context, no bodies | `configure_logging` |
-| `app/security.py` | Constant-time admin checks, hashing, secret redaction | `hash_key`, `redact_secrets` |
+| `app/security.py` | Constant-time password checks, scoped dashboard tokens, hashing, secret redaction | `create_admin_token`, `decode_admin_token`, `hash_api_key`, `redact_secrets` |
 | `app/seed.py` | Idempotent demo team/key seeding and stale demo-key revocation | `seed_data` |
 
 ### 5.2 Frontend module map
@@ -281,22 +285,26 @@ replaced.
 | `frontend/app/*/page.tsx` | Overview, playground, models, teams, usage, logs, settings |
 | `frontend/app/error.tsx`, `frontend/app/global-error.tsx`, `frontend/app/not-found.tsx` | Friendly recoverable route errors, root fallback and 404 pages |
 | `frontend/app/api/playground/route.ts` | Admin-session verification, 10/min per-visitor limit, server-only demo key, model allow-list, header forwarding |
-| `frontend/components/shell.tsx` | Global sign-in gate, navigation, skip link, mobile drawer, global mode/service status |
-| `frontend/tests/api.test.mjs` | Node tests for admin session storage, token attachment, expiry and `401` sign-out |
+| `frontend/components/shell.tsx` | Global sign-in gate, role-aware navigation, sidebar sign-out, theme toggle, skip link, mobile drawer, global mode/service status |
+| `frontend/components/theme.tsx` | Light/dark theme toggle stored per browser; inline layout script prevents a theme flash |
+| `frontend/tests/api.test.mjs` | Node tests for admin/viewer session storage, role retention, token attachment, expiry and `401` sign-out |
 | `frontend/components/select.tsx` | Accessible listbox select rendered in a portal (icons, hints, meta badges, keyboard support, viewport clamping) |
 | `frontend/components/ui.tsx` | Cards, badges, modal with focus trap, fields, toggles, segmented control, copy button, empty states |
 | `frontend/components/charts.tsx` | Recharts traffic/token/latency/cost views |
 | `frontend/components/log-table.tsx` | Metadata table (keyboard-openable rows) and request detail modal |
-| `frontend/components/admin.tsx`, `banner.tsx` | Admin login/gate session UI and live/demo/offline notices |
-| `frontend/lib/api.ts` | Typed fetch wrapper, admin session storage, error mapping |
+| `frontend/components/admin.tsx`, `banner.tsx` | Admin/viewer login and gate session UI, live/demo/offline notices |
+| `frontend/lib/api.ts` | Typed fetch wrapper, scoped session storage, error mapping |
 | `frontend/lib/use-api.ts`, `use-health.ts` | Polling fetch hook with abort handling and health polling |
 | `frontend/lib/status.ts` | Plain-language labels for routing, errors, cost sources |
 | `frontend/lib/format.ts` | Number, currency, date and latency formatting |
 
-The dashboard loads all read APIs only after an operator signs in. The typed API
-client attaches the admin bearer token to every request, clears the session and
-returns to sign-in on `401`. The playground sends that token to the Next.js
-route, which verifies it with the API and then uses the server-held gateway key.
+The dashboard loads all read APIs only after a user signs in. The typed API
+client attaches the session token to every request, clears the session and
+returns to sign-in on `401`. Admin tokens can mutate teams and use the
+Playground; viewer tokens can only read. The Playground sends the token to the
+Next.js route, which checks the admin scope with the API and then uses the
+server-held gateway key. Theme choice is stored in `localStorage` and applied
+through CSS token overrides so both themes share one component tree.
 
 ### 5.2.1 Dashboard request flow (LLD)
 
@@ -311,14 +319,14 @@ sequenceDiagram
 
     U->>P: open dashboard page
     P-->>U: sign-in gate (no data loaded)
-    U->>P: enter ADMIN_PASSWORD
+    U->>P: enter admin or viewer password
     P->>A: POST /api/admin/login (atomic throttled)
-    A-->>P: short-lived admin JWT in sessionStorage
-    P->>A: dashboard read APIs + Authorization: Bearer admin JWT
+    A-->>P: short-lived JWT with scope in sessionStorage
+    P->>A: dashboard read APIs + Authorization: Bearer JWT
     A-->>P: JSON (no prompts or secrets); 401 clears session
     U->>P: edit prompt, choose model, press Send
     P->>R: POST same-origin JSON + admin JWT
-    R->>A: GET /api/admin/session (verify token)
+    R->>A: GET /api/admin/session (verify role; viewer gets 403)
     R->>R: per-visitor 10/min limit
     R->>A: POST /v1/chat/completions + server-held demo key
     A->>A: auth, allow-list, Redis bucket, quota reservation
@@ -488,8 +496,11 @@ Notes:
   not erase historical usage attribution.
 - `request_log_id` is the public request ID (`req_…`), so logs, headers, traces
   and user reports can be correlated.
-- SQLite is used for tests; PostgreSQL is the deployment target. Schema creation
-  uses `create_all`, not Alembic migrations.
+- SQLite is used for tests; PostgreSQL is the deployment target. Startup applies
+  ordered migrations and records each version in `schema_migrations`. Migration 1
+  creates the baseline schema; migration 2 adds `login_attempts.scope` to older
+  databases. This is a lightweight migration runner, not a replacement for
+  Alembic on complex schema changes.
 - `usage_counters` is independent of `request_logs`, so log retention never
   removes budget spend or daily caps. Existing logs are backfilled into counters
   once at startup when a counter row is missing.
@@ -502,11 +513,15 @@ Notes:
    teams fail with `401`.
 4. Team allow-lists are checked after the key is resolved (`403` on mismatch).
 
-Admin authentication uses a single operator password. The server compares it in
-constant time, throttles repeated attempts in Redis with an atomic global and
-per-IP counter, and issues a short-lived signed token. Mutations are audited.
-All dashboard read APIs require that token; the dashboard sends it automatically
-after sign-in and returns to the sign-in gate on `401`.
+Dashboard authentication compares the submitted password in constant time
+against `ADMIN_PASSWORD` and optional `VIEWER_PASSWORD`. The server throttles
+repeated attempts in Redis with an atomic global and per-IP counter and issues a
+short-lived signed token with `scope` set to `admin` or `viewer`. Dashboard read
+APIs accept both scopes; team/key mutations, audit, pruning and Playground
+require `admin`. The dashboard stores the token and role in `sessionStorage`,
+sends them automatically, and returns to the sign-in gate on `401`. Viewer
+passwords are optional; when set they must be at least 12 characters, not a
+placeholder and different from the admin password.
 
 ### 5.5 Rate limiting
 
@@ -639,7 +654,8 @@ aggregation to materialized views or a warehouse.
 | `DATABASE_URL` | local PostgreSQL | API; `postgres://`/`postgresql://` normalized to asyncpg |
 | `REDIS_URL` | `redis://localhost:6379/0` | API |
 | `LITELLM_BASE_URL` / `LITELLM_MASTER_KEY` | local proxy | API |
-| `ADMIN_PASSWORD` / `ADMIN_JWT_SECRET` | dev defaults | API |
+| `ADMIN_PASSWORD` / `ADMIN_JWT_SECRET` | required secrets, no defaults | API |
+| `VIEWER_PASSWORD` | empty (viewer disabled) | API; optional read-only role |
 | `DEMO_TEAM_KEY` / `DEMO_*` | local demo tenant | API, Next.js server |
 | `LOG_RETENTION_DAYS` | `30` | API retention loop |
 | `METRICS_ENABLED` / `OTEL_ENABLED` | `true` | API observability |
@@ -669,6 +685,7 @@ Changing an environment variable requires recreating the affected container
 | Gemini 5xx | normalized `502`, provider message redacted | logs, traces |
 | Log write fails | response is still returned; failure is logged | API logs |
 | Retention job fails | logged; old rows remain | API logs |
+| Viewer calls admin action or Playground | `403`, no mutation or provider call | UI hides Playground; read-only notice on Teams |
 | Dashboard API down | UI shows explicit unavailable state | browser |
 
 ---
@@ -677,13 +694,14 @@ Changing an environment variable requires recreating the affected container
 
 | Layer | Tooling | What is covered |
 | --- | --- | --- |
-| Backend unit/integration | pytest, SQLite, `fakeredis`, `respx`, real Redis integration | auth, read-endpoint JWT, allow-lists, rate limits, durable budgets and atomic reservations, rejected-request quotas, stream failure/cancel charging, secret startup validation, login throttle, demo/live gateway, fallback headers, cost sources, 429 `Retry-After`, streaming usage, admin JWT, analytics, public contracts, platform DB URL normalization |
+| Backend unit/integration | pytest, SQLite, `fakeredis`, `respx`, real Redis integration | auth, read-endpoint roles, allow-lists, rate limits, durable budgets and atomic reservations, rejected-request quotas, stream failure/cancel charging, secret startup validation, login throttle, versioned migrations, demo/live gateway, fallback headers, cost sources, 429 `Retry-After`, streaming usage, analytics, public contracts, platform DB URL normalization |
 | Live provider (opt-in) | `RUN_LIVE_GEMINI_TESTS=1` | real Gemini call through the configured key |
 | Redis integration | `pytest -m integration` with Redis | real Redis Lua token bucket and refill; runs locally and in CI |
-| Frontend | Node test runner, TypeScript, `next build` | 4 API-client tests (session, token, expiry, 401), types, production build |
+| Frontend | Node test runner, TypeScript, `next build` | 5 API-client tests (admin/viewer session, role, expiry, 401), types, production build |
 | CI | GitHub Actions | backend tests/lint with Redis, frontend tests/typecheck/build, Docker-stack browser smoke, API container build |
 | Scripted proof | `scripts/demo.py` | normal call, simulated fallback, 429, 402 and metrics against a running API |
-| Browser UI smoke | `scripts/ui-smoke.mjs` | 46 headless-Chrome checks: sign-in gate, unauthenticated playground rejection, sign-in, all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry/recovery, dropdown mouse/keyboard, Clear filters, modal focus, Reset flow, mobile nav, console errors; also run against the Vercel URL |
+| Browser UI smoke | `scripts/ui-smoke.mjs` | 54 headless-Chrome checks with viewer configured: sign-in gate, unauthenticated playground rejection, theme toggle/restore, all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry/recovery, dropdown mouse/keyboard, Clear filters, modal focus, Reset flow, mobile nav, viewer read-only role and playground denial, console errors; also run against the Vercel URL |
+| Tunnel helper | `scripts/tunnel-sync.sh` | health check, replacement quick tunnel, `.env` update and optional Vercel env sync/redeploy |
 | Screenshots | `scripts/capture-screenshots.mjs` | headless-Chrome captures, checked in so they can be regenerated |
 | Manual stack | Docker Compose | health, 401/403/429, traces in Jaeger, Prometheus scrape, Grafana panels, live Gemini round trip |
 
@@ -698,16 +716,18 @@ default.
   not implemented or claimed.
 - Demo replies are deterministic local text, not a model.
 - Cost is an estimate; no invoice reconciliation.
-- No billing, signup, OAuth or per-user RBAC. One shared operator password.
-- `create_all` instead of Alembic; acceptable for a reference, not for long-lived
-  schema evolution.
+- No billing, signup, OAuth or per-user accounts. One shared admin password and
+  an optional shared read-only viewer password; no fine-grained RBAC.
+- Startup migrations are a small custom versioned runner, not Alembic; no CLI
+  or downgrade path.
 - Analytics aggregate in Python; move to SQL/materialized views at high volume.
 - Browser behaviour is checked by a headless-Chrome smoke script, but there is
   no full Playwright suite, visual regression baseline, load test or chaos test.
 - CI does not call a real provider; live Gemini tests remain opt-in. It does
   run real Redis integration tests and a Docker-stack browser smoke run.
-- The dashboard has a single dark theme and no translation layer.
+- The dashboard has dark and light themes; there is no translation layer.
 - A public deployment needs a persistent Docker host plus managed Postgres and
   Redis. Vercel alone cannot run the gateway; hosting plans and payment methods
   are an operational prerequisite, not something the code can bypass. The
-  current public dashboard is verified against the local tunnel bridge.
+  tunnel helper repairs the current bridge and can sync Vercel, but it is not a
+  permanent host.

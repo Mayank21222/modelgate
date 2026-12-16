@@ -7,6 +7,7 @@ LiteLLM network boundary.
 
 from __future__ import annotations
 
+import secrets
 from functools import lru_cache
 from typing import Literal
 
@@ -46,8 +47,9 @@ class Settings(BaseSettings):
     gemini_fallback_deployment: str = "gemini/gemini-3.5-flash"
     gemini_pro_deployment: str = "gemini/gemini-3.1-pro-preview"
 
-    # Admin
+    # Dashboard access
     admin_password: SecretStr = SecretStr("")
+    viewer_password: SecretStr = SecretStr("")
     admin_jwt_secret: SecretStr = SecretStr("")
     admin_token_ttl_minutes: int = 480
 
@@ -112,6 +114,10 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
+    def viewer_configured(self) -> bool:
+        return bool(self.viewer_password.get_secret_value().strip())
+
+    @property
     def gemini_configured(self) -> bool:
         return self.gemini_api_key is not None and bool(
             self.gemini_api_key.get_secret_value().strip()
@@ -166,6 +172,13 @@ class Settings(BaseSettings):
                 problems.append(f"{name} is too short (minimum {min_length} characters).")
 
         check_secret("ADMIN_PASSWORD", self.admin_password.get_secret_value(), 12)
+        if self.viewer_configured:
+            check_secret("VIEWER_PASSWORD", self.viewer_password.get_secret_value(), 12)
+            if constant_time_secret_equals(
+                self.viewer_password.get_secret_value(),
+                self.admin_password.get_secret_value(),
+            ):
+                problems.append("VIEWER_PASSWORD must differ from ADMIN_PASSWORD.")
         check_secret("ADMIN_JWT_SECRET", self.admin_jwt_secret.get_secret_value(), 32)
         check_secret("DEMO_TEAM_KEY", self.demo_team_key.get_secret_value(), 16)
         check_secret("LITELLM_MASTER_KEY", self.litellm_master_key.get_secret_value(), 12)
@@ -177,6 +190,10 @@ class Settings(BaseSettings):
         if not self.database_url.startswith(("postgresql", "sqlite")):
             warnings.append("DATABASE_URL is not PostgreSQL; production should use PostgreSQL.")
         return warnings
+
+
+def constant_time_secret_equals(left: str, right: str) -> bool:
+    return secrets.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
 
 
 @lru_cache

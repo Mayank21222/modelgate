@@ -214,7 +214,7 @@ export default function SettingsPage() {
             title="Administrator session"
             subtitle="Changes need a password and are written to an audit log"
             icon={<LockKeyhole className="h-4 w-4" />}
-            action={<AdminSessionBar isAdmin={admin.isAdmin} expiry={admin.expiry} onLogout={admin.logout} />}
+            action={<AdminSessionBar isAdmin={admin.isAdmin} role={admin.role} expiry={admin.expiry} onLogout={admin.logout} />}
           />
           <div className="px-4 py-4">
             {admin.isAdmin ? (
@@ -233,6 +233,15 @@ export default function SettingsPage() {
                   </div>
                 </div>
                 <AuditPanel />
+              </div>
+            ) : admin.role === "viewer" ? (
+              <div className="space-y-2">
+                <p className="text-[12.5px] font-medium text-fg">Read-only viewer session active</p>
+                <p className="text-[11.5px] leading-relaxed text-faint">
+                  You can open Overview, Models, Teams, Usage, Logs and Settings. The Playground and all
+                  mutations need an administrator session. Sign out from the sidebar, then sign in with the
+                  administrator password.
+                </p>
               </div>
             ) : (
               <div>
@@ -319,6 +328,7 @@ export default function SettingsPage() {
               ["DATABASE_URL", "PostgreSQL in deployment, SQLite in tests"],
               ["REDIS_URL", "Where request limits are shared between servers"],
               ["ADMIN_PASSWORD", "Administrator sign-in password"],
+              ["VIEWER_PASSWORD", "Optional read-only viewer password; empty disables viewer access"],
               ["ADMIN_JWT_SECRET", "Signs temporary administrator sign-ins"],
               ["LOG_RETENTION_DAYS", "How long request records are kept; default 30"],
             ].map(([name, detail]) => (
@@ -387,6 +397,7 @@ export default function SettingsPage() {
           <code className="font-mono text-[10.5px]">GEMINI_API_KEY</code>,{" "}
           <code className="font-mono text-[10.5px]">LITELLM_MASTER_KEY</code>,{" "}
           <code className="font-mono text-[10.5px]">ADMIN_PASSWORD</code>,{" "}
+          <code className="font-mono text-[10.5px]">VIEWER_PASSWORD</code>,{" "}
           <code className="font-mono text-[10.5px]">ADMIN_JWT_SECRET</code> or full team keys. Team keys are stored only
           as a scrambled fingerprint and just the first few characters are shown. Administrator sign-in uses a
           temporary token, so serve this dashboard over HTTPS in any public deployment.

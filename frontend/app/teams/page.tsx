@@ -261,11 +261,12 @@ export default function TeamsPage() {
 
       <AdminGate
         isAdmin={admin.isAdmin}
+        role={admin.role}
         expiry={admin.expiry}
         onLogin={admin.login}
         onLogout={admin.logout}
-        title="Read-only view. Unlock to manage teams and keys."
-        description="Team names, the first characters of each key and budgets are visible to the public dashboard. Creating teams, issuing keys, changing limits and revoking keys require the administrator password."
+        title="Read-only view. Sign in as admin to manage teams and keys."
+        description="Team names, the first characters of each key and budgets are visible to signed-in viewers. Creating teams, issuing keys, changing limits and revoking keys require the administrator password."
       />
 
       {actionError ? (

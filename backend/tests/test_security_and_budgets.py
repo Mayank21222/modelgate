@@ -320,3 +320,4 @@ async def test_analytics_and_log_filter_endpoints_return_data(client, demo_heade
     session = await client.get("/api/admin/session", headers=admin_headers)
     assert session.status_code == 200
     assert session.json()["authenticated"] is True
+    assert session.json()["scope"] == "admin"
