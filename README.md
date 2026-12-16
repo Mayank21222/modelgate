@@ -6,7 +6,15 @@ A multi-tenant LLM gateway you can actually inspect: an OpenAI-compatible API, p
 
 The project is a reference implementation, not a hosted product. It runs end to end in Docker with **no Gemini key** by answering in a clearly labelled demo mode, and switches to real Gemini traffic when `GEMINI_API_KEY` is present.
 
-**Status:** the full stack is verified locally. Public hosting requires a backend host with PostgreSQL, Redis and a persistent LiteLLM process; the exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). This repository does not claim a live public URL by default — add one here only after it is actually deployed. Source and CI: <https://github.com/Mayank21222/modelgate>.
+**Status:** the full stack is verified locally. The dashboard is deployed on Vercel; the API still needs a permanent host, so the public dashboard is currently bridged to the local Docker stack. Details and exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Source and CI: <https://github.com/Mayank21222/modelgate>.
+
+### Live dashboard
+
+- **Dashboard:** <https://modelgate-zeta.vercel.app> — Next.js on Vercel, project `modelgate`.
+- **API:** no permanent host yet. The deployed dashboard calls the FastAPI service running in this repository's Docker stack through a Cloudflare quick tunnel (`cloudflared tunnel --url http://localhost:8000`). That bridge is a demo, not production: when the tunnel process or the host machine stops, the dashboard shows its explicit *"Dashboard cannot reach the gateway API"* state instead of data.
+- **Proof it is wired end to end:** `API_URL=<tunnel> ./scripts/demo.py` passes against the public API, the Vercel `/api/playground` route returns `mode=live` with `served_model=gemini/gemini-2.5-flash` and `cost_source=litellm`, and every screenshot in `docs/screenshots/` was captured from the Vercel URL.
+
+To make the deployment permanent, host the API + LiteLLM + PostgreSQL + Redis on a container host (Railway, Render, Fly.io, a VM), then set `NEXT_PUBLIC_API_URL` and `MODELGATE_API_URL` to that HTTPS URL, add the dashboard origin to `CORS_ORIGINS`, and redeploy both halves. Vercel alone cannot run LiteLLM, Redis or PostgreSQL.
 
 ![Overview](docs/screenshots/overview.png)
 

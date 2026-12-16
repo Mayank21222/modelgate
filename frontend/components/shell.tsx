@@ -14,12 +14,13 @@ import {
   Settings,
   ShieldCheck,
   SquareTerminal,
+  TriangleAlert,
   X,
 } from "lucide-react";
 
-import { api } from "@/lib/api";
-import type { Health } from "@/lib/types";
+import { API_URL } from "@/lib/api";
 import { cn } from "@/lib/format";
+import { useHealth } from "@/lib/use-health";
 
 const NAV = [
   {
@@ -98,38 +99,16 @@ function NavLink({
 }
 
 function HealthPill() {
-  const [health, setHealth] = useState<Health | null>(null);
-  const [failed, setFailed] = useState(false);
+  const { health, reachable } = useHealth();
 
-  useEffect(() => {
-    let active = true;
-    const load = () => {
-      api<Health>("/api/health")
-        .then((value) => {
-          if (!active) return;
-          setHealth(value);
-          setFailed(false);
-        })
-        .catch(() => {
-          if (active) setFailed(true);
-        });
-    };
-    load();
-    const interval = window.setInterval(load, 30_000);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-    };
-  }, []);
-
-  const ok = health?.status === "ok" && !failed;
-  const label = failed ? "API unreachable" : ok ? "All systems nominal" : "Degraded";
+  const ok = health?.status === "ok" && reachable;
+  const label = !reachable ? "API unreachable" : ok ? "All systems nominal" : "Degraded";
   return (
     <div className="flex items-center gap-2 rounded-lg border border-line/80 bg-raised/50 px-2.5 py-2">
       <span
         className={cn(
           "h-1.5 w-1.5 rounded-full",
-          failed ? "bg-danger" : ok ? "bg-accent live-dot" : "bg-warn",
+          !reachable ? "bg-danger" : ok ? "bg-accent live-dot" : "bg-warn",
         )}
       />
       <div className="min-w-0 flex-1">
@@ -142,13 +121,55 @@ function HealthPill() {
               <span>{health.checks.litellm.status === "reachable" ? "MODEL SERVICE OK" : "MODEL SERVICE OFF"}</span>
             </>
           ) : (
-            <span>CHECKING…</span>
+            <span>{reachable ? "CHECKING…" : "NO RESPONSE"}</span>
           )}
         </p>
       </div>
       {health?.mode === "demo" ? (
         <span className="rounded border border-warn/25 bg-warn/10 px-1 font-mono text-[9px] text-warn">SIM</span>
       ) : null}
+    </div>
+  );
+}
+
+const DOCS_URL = "https://github.com/Mayank21222/modelgate/blob/main/docs/DEPLOYMENT.md";
+
+export function ConnectionBanner() {
+  const { reachable, refresh } = useHealth(20_000);
+  if (reachable) return null;
+  return (
+    <div className="mb-4 flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border border-danger/25 bg-danger/[0.05] px-3.5 py-2.5">
+      <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+      <div className="min-w-0 flex-1">
+        <p className="text-[12px] text-muted">
+          <span className="font-medium text-danger">Dashboard cannot reach the gateway API.</span> Every panel needs
+          the FastAPI service plus PostgreSQL, Redis and the model proxy. The browser is calling{" "}
+          <code className="rounded bg-base/70 px-1 py-0.5 font-mono text-[10.5px] text-fg">{API_URL}</code>.
+        </p>
+        <p className="mt-1 text-[11px] text-faint">
+          Operator fix: deploy the API (see the deployment guide), then set{" "}
+          <code className="rounded bg-base/70 px-1 py-0.5 font-mono text-[10.5px]">NEXT_PUBLIC_API_URL</code> to its
+          public HTTPS URL, add this dashboard origin to the API&apos;s{" "}
+          <code className="rounded bg-base/70 px-1 py-0.5 font-mono text-[10.5px]">CORS_ORIGINS</code> and redeploy.
+        </p>
+      </div>
+      <div className="flex items-center gap-3">
+        <a
+          href={DOCS_URL}
+          target="_blank"
+          rel="noreferrer"
+          className="focus-ring font-mono text-[10.5px] text-faint underline decoration-line-strong underline-offset-2 hover:text-fg"
+        >
+          deployment guide
+        </a>
+        <button
+          type="button"
+          onClick={refresh}
+          className="focus-ring rounded-md border border-line-strong/60 px-2 py-1 font-mono text-[10.5px] text-muted hover:text-fg"
+        >
+          retry
+        </button>
+      </div>
     </div>
   );
 }
@@ -250,7 +271,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
           <Activity className="ml-auto h-4 w-4 text-faint" />
         </header>
-        <main className="mx-auto w-full max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
+        <main className="mx-auto w-full max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          <ConnectionBanner />
+          {children}
+        </main>
         <footer className="mx-auto flex w-full max-w-[1500px] flex-wrap items-center justify-between gap-2 border-t border-line/70 px-4 py-4 text-[10.5px] text-faint sm:px-6 lg:px-8">
           <span className="font-mono tracking-wide">MODELGATE · A SIMPLER WAY TO MANAGE AI REQUESTS</span>
           <span>

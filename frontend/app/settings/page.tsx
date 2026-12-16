@@ -22,7 +22,7 @@ import {
   Wifi,
 } from "lucide-react";
 
-import { api } from "@/lib/api";
+import { API_URL, api } from "@/lib/api";
 import type { Health, PublicSettings } from "@/lib/types";
 import { formatDate, formatNumber, formatPercent } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
@@ -47,7 +47,7 @@ export default function SettingsPage() {
 
   const data = settings.data;
 
-  const curl = `curl -s http://localhost:8000/v1/chat/completions \\
+  const curl = `curl -s ${API_URL}/v1/chat/completions \\
   -H "Authorization: Bearer sk-mg-your-team-key" \\
   -H "Content-Type: application/json" \\
   -d '{

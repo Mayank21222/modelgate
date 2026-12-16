@@ -1,8 +1,8 @@
 # Testing and verification
 
-This project is verified locally and in GitHub Actions. No public deployment is
-claimed; every claim below was produced by running the commands and the Docker
-stack on this machine.
+This project is verified locally, in GitHub Actions and against the deployed
+Vercel dashboard. Every claim below was produced by running the commands and the
+Docker stack on this machine.
 
 ## 1. Run the automated suites
 
@@ -75,6 +75,21 @@ It checks:
 
 Without `ADMIN_PASSWORD` it skips the budget check. It never prints a secret.
 
+### Verified against the deployed dashboard
+
+Run on 2026-12-16 against <https://modelgate-zeta.vercel.app>:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Dashboard renders with live data | `BASE_URL=https://modelgate-zeta.vercel.app ./scripts/capture-screenshots.mjs` | 11 screenshots, sidebar shows *All systems nominal / LIVE* |
+| Server-side playground route | `curl -X POST https://modelgate-zeta.vercel.app/api/playground` | `200`, `mode=live`, `served_model=gemini/gemini-2.5-flash`, `cost_source=litellm` |
+| Browser → API (CORS) | screenshots of Overview, Logs, Usage, Teams | panels populate; no "API unreachable" banner |
+| Full scripted demo against the public API | `API_URL=<public API> ./scripts/demo.py` | normal, fallback, `429 Retry-After=3`, `402 budget_exceeded`, metrics present |
+| Degraded state | stop the tunnel and reload | *"Dashboard cannot reach the gateway API"* banner with the API URL and a retry button |
+
+The public dashboard's API is bridged from the local Docker stack; see
+`docs/DEPLOYMENT.md` §8 for what is permanent and what is not.
+
 ## 4. CI
 
 `.github/workflows/ci.yml` runs on every push and pull request:
@@ -118,8 +133,9 @@ Provider limits observed during verification: `gemini-3.1-pro-preview` returned
 
 ## 6. Screenshot evidence
 
-Screenshots are captured from the running stack with headless Chrome (no new
-dependency or account). They live in `docs/screenshots/`:
+Screenshots are captured with headless Chrome (no new dependency or account) and
+live in `docs/screenshots/`. The current set was captured from the deployed
+dashboard at <https://modelgate-zeta.vercel.app>, so they show the public build.
 
 | File | What it shows |
 | --- | --- |
@@ -133,11 +149,16 @@ dependency or account). They live in `docs/screenshots/`:
 | `logs.png` | Request records with no message text |
 | `logs-detail.png` | Metadata detail for one request |
 | `settings.png` | Health checks, privacy guarantees, server reference |
-| `grafana.png` | Provisioned Grafana dashboard |
+| `grafana.png` | Provisioned Grafana dashboard (local observability stack) |
 
 Screenshots can lag a UI change. Regenerate them with the checked-in script:
 
 ```bash
+# Against the deployed dashboard
+BASE_URL=https://modelgate-zeta.vercel.app API_URL=https://<api-host> \
+  ./scripts/capture-screenshots.mjs
+
+# Against the local stack
 docker compose up -d --build frontend
 ./scripts/capture-screenshots.mjs
 # optional overrides: BASE_URL, API_URL, ADMIN_PASSWORD, CHROME_PATH, OUT_DIR

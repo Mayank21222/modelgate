@@ -20,7 +20,7 @@ import {
   Zap,
 } from "lucide-react";
 
-import { api, errorMessage } from "@/lib/api";
+import { API_URL, api, errorMessage } from "@/lib/api";
 import type { GatewayMeta, ModelsResponse, PlaygroundResult, PublicSettings } from "@/lib/types";
 import {
   formatCurrency,
@@ -185,7 +185,7 @@ export default function PlaygroundPage() {
       max_tokens: maxTokens,
       stream,
     };
-    return `curl -s ${typeof window !== "undefined" ? "http://localhost:8000" : "http://localhost:8000"}/v1/chat/completions \\\n  -H "Authorization: Bearer $MODELGATE_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(payload)}'`;
+    return `curl -s ${API_URL}/v1/chat/completions \\\n  -H "Authorization: Bearer $MODELGATE_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(payload)}'`;
   }, [model, messages, temperature, maxTokens, stream]);
 
   async function send() {

@@ -1,6 +1,6 @@
 # Deploying ModelGate
 
-This document describes how to take the local stack public. **No public URL is claimed by this repository** — deployment stops wherever an account, payment method or manual approval is required. The steps below are the honest, account-dependent path and have been exercised up to the hosting-plan prompt.
+This document describes how to take the local stack public. The dashboard **is** deployed (<https://modelgate-zeta.vercel.app>); the API, LiteLLM, PostgreSQL and Redis still need a permanent host, so the public dashboard is bridged to the local Docker stack for the demo. Section 8 records exactly what is and is not deployed. Deployment stops wherever an account, payment method or manual approval is required, and this document says so rather than implying success.
 
 ModelGate splits into four deployable pieces:
 
@@ -282,23 +282,98 @@ If the playground returns `502`/`500`, check that `MODELGATE_API_URL` is reachab
 
 ## 8. Deployment status in this repository
 
-- The full stack is verified locally with Docker Compose.
-- GitHub Actions runs backend tests/lint, frontend typecheck/build and an API
-  container build on every push. The repository is
-  <https://github.com/Mayank21222/modelgate> and CI is green.
-- Vercel CLI is authenticated, but the dashboard was **not** deployed because
-  the backend has no public host yet. A frontend-only deploy would show
-  connection errors, so it was intentionally skipped.
-- Railway CLI is authenticated, but project creation stops at “Your trial has
-  expired. Please select a plan.” That requires the account owner to choose a
-  plan or provide another Docker host. No payment was made and no deployment is
-  claimed.
+What is actually deployed and verified:
 
-Resume from section 3 once a backend host is available, then deploy the
-dashboard from section 4 and record both URLs here and in the README.
+| Piece | State | Where |
+| --- | --- | --- |
+| Next.js dashboard | **Deployed** | <https://modelgate-zeta.vercel.app> (Vercel project `modelgate`, team `mayankbits22-2760s-projects`) |
+| FastAPI API | **Not on a permanent host** | Local Docker stack, exposed for the demo through a Cloudflare quick tunnel |
+| LiteLLM proxy | **Not on a permanent host** | Local Docker container `litellm` |
+| PostgreSQL + Redis | **Not managed** | Local Docker containers |
+| Gemini | **Live** | `gemini/gemini-2.5-flash` primary, `gemini-3.5-flash` fallback |
+
+Verified against the public URL:
+
+- `POST https://modelgate-zeta.vercel.app/api/playground` → `200`, `mode=live`,
+  `served_model=gemini/gemini-2.5-flash`, `cost_source=litellm`.
+- `API_URL=<tunnel> ./scripts/demo.py` → normal request, simulated fallback,
+  `429` with `Retry-After`, `402 budget_exceeded`, and all four Prometheus
+  series present.
+- `docs/screenshots/*.png` were regenerated from the Vercel URL with
+  `BASE_URL=https://modelgate-zeta.vercel.app ./scripts/capture-screenshots.mjs`.
+
+Vercel environment variables used by that deployment (Production):
+
+```dotenv
+NEXT_PUBLIC_API_URL=https://<api-host>
+MODELGATE_API_URL=https://<api-host>
+MODELGATE_DEMO_KEY=sk-mg-<demo key>
+```
+
+`MODELGATE_DEMO_KEY` and `MODELGATE_API_URL` are server-side only; the browser
+never receives the demo key.
+
+### Why the API is not on Vercel
+
+Vercel runs the Next.js dashboard, not the gateway. The API needs a long-lived
+process, PostgreSQL, Redis and a separate LiteLLM proxy, none of which Vercel
+hosts. Railway was the intended target and the committed `railway.json` files
+are ready, but `railway init` stops with *"Your trial has expired. Please select
+a plan to continue using Railway."* That is an account/plan decision for the
+repository owner; no payment was made and no Railway service is claimed.
+
+### Making it permanent
+
+1. Host the backend on any Docker host with private networking:
+   Railway (needs an active plan), Render, Fly.io, ECS or a small VM.
+   Build contexts: `backend` (API) and `infra/litellm` (proxy).
+2. Create managed PostgreSQL and Redis, then set on the API service:
+   `DATABASE_URL`, `REDIS_URL` (`rediss://` for TLS), `LITELLM_BASE_URL`,
+   `LITELLM_MASTER_KEY`, `GEMINI_API_KEY`, `GATEWAY_MODE=live`,
+   `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `DEMO_TEAM_KEY`, `OTEL_ENABLED=false`,
+   `CORS_ORIGINS=https://modelgate-zeta.vercel.app`.
+3. Publish only the API domain. Keep LiteLLM on the private network.
+4. Update the Vercel variables and redeploy:
+   ```bash
+   cd frontend
+   vercel env rm NEXT_PUBLIC_API_URL production --yes
+   vercel env add NEXT_PUBLIC_API_URL production --value "https://<api-host>" --yes
+   vercel env rm MODELGATE_API_URL production --yes
+   vercel env add MODELGATE_API_URL production --value "https://<api-host>" --yes
+   vercel --prod --yes
+   ```
+5. Re-run `API_URL=https://<api-host> ./scripts/demo.py` and update this table.
+
+Until step 1 happens, the Cloudflare tunnel is the bridge. It is deliberately
+obvious in the UI: if it stops, the dashboard renders the *"Dashboard cannot
+reach the gateway API"* banner with the URL it tried and a retry button.
+
+The bridge itself:
+
+```bash
+docker compose up -d                     # API on :8000, LiteLLM on :4000
+cloudflared tunnel --url http://localhost:8000 --no-autoupdate
+# -> https://<random>.trycloudflare.com
+```
+
+Then point the dashboard at it and allow its origin on the API:
+
+```bash
+cd frontend
+vercel env rm NEXT_PUBLIC_API_URL production --yes
+vercel env add NEXT_PUBLIC_API_URL production --value "https://<random>.trycloudflare.com" --yes
+vercel env rm MODELGATE_API_URL production --yes
+vercel env add MODELGATE_API_URL production --value "https://<random>.trycloudflare.com" --yes
+vercel --prod --yes
+```
+
+Set `CORS_ORIGINS=https://modelgate-zeta.vercel.app` on the API and recreate the
+container (`docker compose up -d --force-recreate api`). A quick-tunnel hostname
+changes on every restart, so this is a demo bridge, not a deployment target.
 
 ## What is intentionally not included
 
 - User signup, OAuth, payments or per-user RBAC.
-- A hosted demo URL that works without the accounts and secrets above.
+- A permanent hosted API. The Vercel deployment is real; the backend bridge is a
+  tunnel and is labelled as such.
 - Multi-region rate-limit replication beyond what your managed Redis provides.

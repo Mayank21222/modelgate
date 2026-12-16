@@ -89,8 +89,8 @@ services:
       OTEL_SERVICE_NAME: modelgate-api
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       OTEL_TRACES_SAMPLER_RATIO: ${OTEL_TRACES_SAMPLER_RATIO:-1.0}
-      PUBLIC_API_DOCS_URL: http://localhost:8000/docs
-      PUBLIC_GRAFANA_URL: http://localhost:3001
+      PUBLIC_API_DOCS_URL: ${PUBLIC_API_DOCS_URL-http://localhost:8000/docs}
+      PUBLIC_GRAFANA_URL: ${PUBLIC_GRAFANA_URL-http://localhost:3001}
     ports:
       - "8000:8000"
     depends_on:
