@@ -95,7 +95,7 @@ Without `ADMIN_PASSWORD` it skips the budget check. It never prints a secret.
 
 ### Verified against the deployed dashboard
 
-Run on 2026-12-16 against the latest Production deployment (<https://modelgate-zeta.vercel.app>, deployment `modelgate-bvvnmz3r7`, also recorded in `docs/DEPLOYMENT.md`):
+Run on 2026-12-16 against the latest Production deployment (<https://modelgate-zeta.vercel.app>, deployment `modelgate-e1t91k9v8`, also recorded in `docs/DEPLOYMENT.md`):
 
 | Check | Command | Result |
 | --- | --- | --- |

@@ -309,7 +309,7 @@ What is actually deployed and verified:
 | PostgreSQL + Redis | **Not managed** | Local Docker containers |
 | Gemini | **Live** | `gemini/gemini-2.5-flash` primary, `gemini-3.5-flash` fallback |
 
-Verified against the public URL (latest Production deployment `modelgate-bvvnmz3r7`, aliased to <https://modelgate-zeta.vercel.app>, 2026-12-16):
+Verified against the public URL (latest Production deployment `modelgate-e1t91k9v8`, aliased to <https://modelgate-zeta.vercel.app>, 2026-12-16):
 
 - All seven dashboard pages return `200`; an unknown path returns the custom `404`
   page. The dashboard shows the sign-in gate until `ADMIN_PASSWORD` or
