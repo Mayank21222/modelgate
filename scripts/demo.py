@@ -210,7 +210,7 @@ def main() -> int:
                 },
             )
             if created[0] == 409:
-                status, teams, _ = call(base, "GET", "/api/teams")
+                status, teams, _ = call(base, "GET", "/api/teams", token=admin_token)
                 check(status == 200, "listed existing teams")
                 team = next(t for t in teams["data"] if t["slug"] == BUDGET_TEAM_SLUG)
                 team_id = team["id"]

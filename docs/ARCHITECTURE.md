@@ -155,16 +155,24 @@ remain on `/metrics`.
 
 1. **Browser → dashboard/API.** The browser is untrusted. It never receives
    `GEMINI_API_KEY`, `LITELLM_MASTER_KEY`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`
-   or a full team key. `NEXT_PUBLIC_*` values are public by definition.
+   or a full team key. `NEXT_PUBLIC_*` values are public by definition. The
+   dashboard shows a sign-in gate first; overview, analytics, logs, teams and
+   models require the short-lived admin JWT. Only health, settings and meta
+   remain public.
 2. **Dashboard server → API.** Only `/api/playground` holds `MODELGATE_DEMO_KEY`.
-   It forwards a deliberately narrow payload and a fixed model allow-list.
+   It verifies the caller's admin token against `/api/admin/session`, enforces
+   a 10-requests/minute per-visitor limit, and forwards a deliberately narrow
+   payload and a fixed model allow-list.
 3. **API → LiteLLM.** Authenticated with the LiteLLM master key. The browser
    cannot choose `api_base`, `api_key`, `mock_response` or arbitrary headers;
    unknown request fields are ignored by Pydantic.
 4. **LiteLLM → Gemini.** The provider key exists only in the API/LiteLLM
    containers (Compose passes it to those two services).
 5. **Admin → API.** A password-derived short-lived token stored in
-   `sessionStorage`; mutations are also written to an audit table.
+   `sessionStorage`; mutations are also written to an audit table. Login
+   throttling uses atomic Redis Lua counters for both the client IP and a
+   global bucket; the API ignores the caller-controlled left-most
+   `X-Forwarded-For` value and uses `CF-Connecting-IP` only when Cloudflare set it.
 
 ---
 
@@ -189,13 +197,14 @@ sequenceDiagram
     A->>A: alias exists? team allow-list?
     A->>R: Lua token bucket (capacity=burst, refill=rpm/60)
     R-->>A: allowed, remaining, retry_after
-    A->>DB: month spend + today usage
-    DB-->>A: budget snapshot, daily counts
+    A->>DB: lock usage_counters; check budget/daily caps; reserve request + max cost
+    DB-->>A: admitted or rejected (no reservation on reject)
     alt any check fails
-        A->>DB: persist rejection metadata
+        A->>DB: persist rejection metadata (daily quota unchanged)
         A-->>C: 4xx/503 + error envelope + request id
     else mode = demo
         A->>A: build labelled local completion
+        A->>DB: settle reservation (cost 0, actual tokens)
         A->>DB: persist metadata (cost 0, source demo)
         A-->>C: 200 + modelgate metadata
     else mode = live
@@ -204,9 +213,11 @@ sequenceDiagram
         G-->>L: completion + usage
         L-->>A: OpenAI-shaped JSON + x-litellm-* headers
         A->>A: normalize cost, fallback, provider
+        A->>DB: settle actual cost/tokens against reservation
         A->>DB: persist metadata (no prompt text)
         A-->>C: 200 + modelgate metadata + rate headers
     end
+    Note over A,DB: gateway_active_requests is owned by ASGI middleware and released on every exit path
 ```
 
 ### 4.2 Streaming chat
@@ -218,8 +229,13 @@ sequenceDiagram
 3. SSE bytes are relayed unchanged to the client. Metadata that is only known
    after the stream starts (which model answered, usage, cost) is mirrored in
    `X-ModelGate-*` response headers.
-4. A background finalizer collects the last usage chunk, persists one metadata
-   row and updates metrics. Client disconnects stop the upstream response.
+4. A tracked background finalizer collects the last usage chunk, settles actual
+   cost/tokens against the reservation, persists one metadata row and updates
+   metrics. If the stream fails or the client disconnects, it estimates
+   partial tokens/cost from what was relayed and still writes the error log; the
+   finalizer task is shielded from generator cancellation so rows are not lost.
+   The ASGI middleware releases the active-request gauge when the response ends
+   or the connection closes.
 
 ### 4.3 Demo vs live
 
@@ -241,22 +257,22 @@ replaced.
 
 | Module | Responsibility | Key entry points |
 | --- | --- | --- |
-| `app/main.py` | App factory, middleware, exception handlers, lifespan, retention loop, `/metrics` | `create_app`, `request_context`, `_retention_loop` |
-| `app/config.py` | Typed settings, mode resolution, startup warnings | `Settings`, `effective_mode`, `validate_for_startup` |
+| `app/main.py` | App factory, middleware (active-request gauge), exception handlers, lifespan, retention loop, `/metrics` | `create_app`, `request_context`, `GatewayActiveRequestsMiddleware`, `_retention_loop` |
+| `app/config.py` | Typed settings, mode resolution, strict startup validation | `Settings`, `effective_mode`, `validate_for_startup` |
 | `app/deps.py` | Key authentication, team allow-list, DI for session/limiter/LiteLLM | `get_auth_context`, `get_session`, `team_allowed_models` |
 | `app/routers/gateway.py` | `/v1/chat/completions`, `/v1/models`, demo/live branches, streaming | `chat_completions`, `_reject`, `_demo_meta` |
 | `app/routers/admin.py` | Login, team/key mutations, audit, pruning | `/api/admin/login`, `/api/teams`, `/api/keys/{id}/revoke` |
-| `app/routers/public.py` | Dashboard read APIs and health | `/api/overview`, `/api/logs`, `/api/models`, `/api/health` |
+| `app/routers/public.py` | Admin-protected dashboard read APIs and public health/settings | `/api/overview`, `/api/logs`, `/api/models`, `/api/health` |
 | `app/gateway_helpers.py` | Payload building, cost resolution, routing timeline, log persistence, error envelope | `upstream_payload`, `resolve_cost`, `persist_log`, `build_routing` |
 | `app/litellm_client.py` | Thin async LiteLLM client, header parsing, error normalization | `LiteLLMClient`, `parse_upstream_meta`, `normalize_upstream_error` |
 | `app/rate_limit.py` | Redis token bucket Lua script | `TokenBucketLimiter.consume` |
-| `app/budgets.py` | Month spend, daily usage, quota decisions, retention cutoff | `evaluate_quotas`, `budget_snapshot` |
+| `app/budgets.py` | Durable counters, atomic reservation/settlement, retention cutoff | `reserve_quota`, `settle_reservation`, `backfill_usage_counters`, `budget_snapshot` |
 | `app/analytics.py` | In-process aggregation over bounded log sets | `overview`, `timeseries`, `breakdown`, `routing_status` |
 | `app/model_registry.py` | Public alias registry and local price table | `build_model_registry`, `registry_to_public` |
 | `app/observability.py` | Prometheus counters/histograms and OTel setup | `record_request_metrics`, `setup_tracing` |
 | `app/logging_config.py` | JSON logs with request/trace context, no bodies | `configure_logging` |
 | `app/security.py` | Constant-time admin checks, hashing, secret redaction | `hash_key`, `redact_secrets` |
-| `app/seed.py` | Idempotent demo team/key seeding | `seed_data` |
+| `app/seed.py` | Idempotent demo team/key seeding and stale demo-key revocation | `seed_data` |
 
 ### 5.2 Frontend module map
 
@@ -264,8 +280,9 @@ replaced.
 | --- | --- |
 | `frontend/app/*/page.tsx` | Overview, playground, models, teams, usage, logs, settings |
 | `frontend/app/error.tsx`, `frontend/app/global-error.tsx`, `frontend/app/not-found.tsx` | Friendly recoverable route errors, root fallback and 404 pages |
-| `frontend/app/api/playground/route.ts` | Server-only demo-key proxy, model allow-list, header forwarding |
-| `frontend/components/shell.tsx` | Navigation, skip link, mobile drawer, global mode/service status |
+| `frontend/app/api/playground/route.ts` | Admin-session verification, 10/min per-visitor limit, server-only demo key, model allow-list, header forwarding |
+| `frontend/components/shell.tsx` | Global sign-in gate, navigation, skip link, mobile drawer, global mode/service status |
+| `frontend/tests/api.test.mjs` | Node tests for admin session storage, token attachment, expiry and `401` sign-out |
 | `frontend/components/select.tsx` | Accessible listbox select rendered in a portal (icons, hints, meta badges, keyboard support, viewport clamping) |
 | `frontend/components/ui.tsx` | Cards, badges, modal with focus trap, fields, toggles, segmented control, copy button, empty states |
 | `frontend/components/charts.tsx` | Recharts traffic/token/latency/cost views |
@@ -276,9 +293,10 @@ replaced.
 | `frontend/lib/status.ts` | Plain-language labels for routing, errors, cost sources |
 | `frontend/lib/format.ts` | Number, currency, date and latency formatting |
 
-The UI reads from the public API. Admin mutations send a bearer token only when
-an operator signs in. The playground is the only path that uses a server-held
-gateway key.
+The dashboard loads all read APIs only after an operator signs in. The typed API
+client attaches the admin bearer token to every request, clears the session and
+returns to sign-in on `401`. The playground sends that token to the Next.js
+route, which verifies it with the API and then uses the server-held gateway key.
 
 ### 5.2.1 Dashboard request flow (LLD)
 
@@ -292,14 +310,21 @@ sequenceDiagram
     participant L as LiteLLM
 
     U->>P: open dashboard page
-    P->>A: public read APIs (overview, logs, models, teams, usage, settings)
-    A-->>P: JSON (no prompts or secrets)
+    P-->>U: sign-in gate (no data loaded)
+    U->>P: enter ADMIN_PASSWORD
+    P->>A: POST /api/admin/login (atomic throttled)
+    A-->>P: short-lived admin JWT in sessionStorage
+    P->>A: dashboard read APIs + Authorization: Bearer admin JWT
+    A-->>P: JSON (no prompts or secrets); 401 clears session
     U->>P: edit prompt, choose model, press Send
-    P->>R: POST same-origin JSON (model allow-list checked)
+    P->>R: POST same-origin JSON + admin JWT
+    R->>A: GET /api/admin/session (verify token)
+    R->>R: per-visitor 10/min limit
     R->>A: POST /v1/chat/completions + server-held demo key
-    A->>A: auth, allow-list, Redis bucket, budget, quota
+    A->>A: auth, allow-list, Redis bucket, quota reservation
     A->>L: live call (or build labelled demo reply)
     L-->>A: completion + usage + fallback headers
+    A->>A: settle actual cost/tokens; log + metrics
     A-->>R: JSON or SSE stream + X-ModelGate-* headers
     R-->>P: stream/JSON (demo key never reaches browser)
     P-->>U: reply, latency, tokens, cost, routing timeline
@@ -349,7 +374,7 @@ support that disables animations and transitions.
 Remaining UX limitations: one dark theme only, no translation layer and no
 visual-regression snapshot baseline.
 
-### 5.2.3 Backend correctness guarantees
+### 5.2.3 Backend correctness and security guarantees
 
 - `team.create` and `key.create` flush the row before writing the audit entry,
   so `audit_logs.target_id` holds the new UUID instead of `NULL`.
@@ -358,9 +383,13 @@ visual-regression snapshot baseline.
   `422`; nullable limits remain clearable.
 - Duplicate slugs are checked before insert and a concurrent `IntegrityError`
   is rolled back and mapped to `409`.
-- `gateway_active_requests` is incremented once per gateway request and
-  decremented on every rejection, quota failure, provider error and stream
-  finalizer, including client disconnect.
+- Dashboard read endpoints require an admin JWT; health, settings and meta stay public.
+- Login attempts increment IP and global Redis buckets with one atomic Lua script. `client_ip` uses the Cloudflare-set header or the socket peer, never the caller's left-most `X-Forwarded-For`.
+- Startup rejects empty, placeholder and previously public secrets (admin password, JWT secret, demo key, LiteLLM key), listing only variable names. Compose has no secret defaults.
+- `gateway_active_requests` is owned by ASGI middleware that increments on entry and releases once on response end, exception or client disconnect; route code never edits the gauge by hand.
+- Budget and daily counters live in `usage_counters`. Admission locks month/day rows, reserves one request slot plus estimated maximum cost, and rejects without changing counters. Actual cost/tokens settle later; provider rejection refunds unused cost. Failed streams charge estimated partial cost.
+- Streaming finalizers run as tracked background tasks shielded from generator cancellation; app shutdown waits for them, so cancellation cannot lose a log row or settlement.
+- Demo-key seeding revokes any stale `Public demo key` whose hash no longer matches `DEMO_TEAM_KEY`.
 
 ### 5.3 Data model
 
@@ -368,6 +397,7 @@ visual-regression snapshot baseline.
 erDiagram
     TEAM ||--o{ API_KEY : issues
     TEAM ||--o{ REQUEST_LOG : owns
+    TEAM ||--o{ USAGE_COUNTER : tracks
     REQUEST_LOG }o--|| TEAM : "team_id (RESTRICT)"
 
     TEAM {
@@ -423,6 +453,15 @@ erDiagram
         datetime created_at
     }
 
+    USAGE_COUNTER {
+        string team_id PK
+        string window_type PK
+        datetime window_start PK
+        numeric spend_usd
+        int requests
+        int tokens
+    }
+
     AUDIT_LOG {
         string id PK
         string actor
@@ -451,6 +490,9 @@ Notes:
   and user reports can be correlated.
 - SQLite is used for tests; PostgreSQL is the deployment target. Schema creation
   uses `create_all`, not Alembic migrations.
+- `usage_counters` is independent of `request_logs`, so log retention never
+  removes budget spend or daily caps. Existing logs are backfilled into counters
+  once at startup when a counter row is missing.
 
 ### 5.4 Authentication and key storage
 
@@ -461,8 +503,10 @@ Notes:
 4. Team allow-lists are checked after the key is resolved (`403` on mismatch).
 
 Admin authentication uses a single operator password. The server compares it in
-constant time, throttles repeated attempts in Redis, and issues a short-lived
-signed token. Mutations are audited.
+constant time, throttles repeated attempts in Redis with an atomic global and
+per-IP counter, and issues a short-lived signed token. Mutations are audited.
+All dashboard read APIs require that token; the dashboard sends it automatically
+after sign-in and returns to the sign-in gate on `401`.
 
 ### 5.5 Rate limiting
 
@@ -488,16 +532,23 @@ Properties:
 
 ### 5.6 Budgets and daily quotas
 
-Checks run in this order before any provider call:
+`reserve_quota` locks the team's month and day `usage_counters` rows and runs
+checks in this order before any provider call:
 
 1. Monthly budget `<= 0` → `402 budget_exceeded`.
 2. Month spend ≥ budget → `402 budget_exceeded`.
-3. Daily request count ≥ cap → `429 daily_request_limit`.
-4. Daily token count ≥ cap → `429 daily_token_limit`.
+3. Month spend + estimated maximum cost of this request > budget → `402 budget_exceeded` (prevents concurrent overshoot).
+4. Daily request count ≥ cap → `429 daily_request_limit`.
+5. Daily token count ≥ cap → `429 daily_token_limit`.
 
-Month spend sums successful request cost since the first day of the current UTC
-month. Daily counts include all rows created since UTC midnight (attempts count
-against request caps). A blocked request never spends provider money.
+On admission, one request is added to both month and day counters and the
+estimated cost is reserved under the row lock. After the call,
+`settle_reservation` replaces the reserved cost with actual cost, adds actual
+tokens and releases the rest. Provider rejection refunds the reserved cost.
+Rejected requests leave counters unchanged, so they do not consume daily quota.
+Counters are durable and are not affected by request-log pruning. A failed or
+cancelled stream charges the local-table estimate for tokens actually relayed.
+A blocked request never spends provider money.
 
 ### 5.7 Cost accounting
 
@@ -608,7 +659,10 @@ Changing an environment variable requires recreating the affected container
 | Model not allowed | `403`, rejection logged | logs |
 | Burst/steady rate exceeded | `429` + `Retry-After`, logged | logs, rejection metric |
 | Redis unavailable | `503`, fail closed | health `redis: unavailable`, logs |
-| Budget exhausted | `402`, no provider call | dashboard budget bar, logs |
+| Budget exhausted / reservation cannot cover max cost | `402`, no provider call, no reservation | dashboard budget bar, logs |
+| Provider rejects after admission | reservation refunded; daily request slot stays used | logs, counters |
+| Stream fails or client disconnects | tracked background finalizer charges partial estimate and logs error | logs, budget bar |
+| Log pruning | only `request_logs` deleted; `usage_counters` retained | dashboard budget unaffected |
 | Daily request/token cap | `429`, no provider call | dashboard usage, logs |
 | LiteLLM unreachable | `502` (or `504` on timeout), logged | health `litellm: unreachable` |
 | Gemini 429 | LiteLLM retries/falls back; final 429 preserves `Retry-After` | logs, fallback metric |
@@ -623,13 +677,13 @@ Changing an environment variable requires recreating the affected container
 
 | Layer | Tooling | What is covered |
 | --- | --- | --- |
-| Backend unit/integration | pytest, SQLite, `fakeredis`, `respx` | auth, allow-lists, rate limits, budgets, demo/live gateway, fallback headers, cost sources, 429 `Retry-After`, streaming usage, admin JWT, analytics, public contracts, platform DB URL normalization |
+| Backend unit/integration | pytest, SQLite, `fakeredis`, `respx`, real Redis integration | auth, read-endpoint JWT, allow-lists, rate limits, durable budgets and atomic reservations, rejected-request quotas, stream failure/cancel charging, secret startup validation, login throttle, demo/live gateway, fallback headers, cost sources, 429 `Retry-After`, streaming usage, admin JWT, analytics, public contracts, platform DB URL normalization |
 | Live provider (opt-in) | `RUN_LIVE_GEMINI_TESTS=1` | real Gemini call through the configured key |
-| Redis integration (opt-in) | `pytest -m integration` | real Redis Lua token bucket |
-| Frontend | TypeScript, `next build` | types, production build |
-| CI | GitHub Actions | backend tests/lint, frontend typecheck/build, API container build |
+| Redis integration | `pytest -m integration` with Redis | real Redis Lua token bucket and refill; runs locally and in CI |
+| Frontend | Node test runner, TypeScript, `next build` | 4 API-client tests (session, token, expiry, 401), types, production build |
+| CI | GitHub Actions | backend tests/lint with Redis, frontend tests/typecheck/build, Docker-stack browser smoke, API container build |
 | Scripted proof | `scripts/demo.py` | normal call, simulated fallback, 429, 402 and metrics against a running API |
-| Browser UI smoke | `scripts/ui-smoke.mjs` | 43 headless-Chrome checks: all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry/recovery, dropdown mouse/keyboard, Clear filters, modal focus, Reset flow, mobile nav, console errors; also run against the Vercel URL |
+| Browser UI smoke | `scripts/ui-smoke.mjs` | 46 headless-Chrome checks: sign-in gate, unauthenticated playground rejection, sign-in, all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry/recovery, dropdown mouse/keyboard, Clear filters, modal focus, Reset flow, mobile nav, console errors; also run against the Vercel URL |
 | Screenshots | `scripts/capture-screenshots.mjs` | headless-Chrome captures, checked in so they can be regenerated |
 | Manual stack | Docker Compose | health, 401/403/429, traces in Jaeger, Prometheus scrape, Grafana panels, live Gemini round trip |
 
@@ -650,8 +704,8 @@ default.
 - Analytics aggregate in Python; move to SQL/materialized views at high volume.
 - Browser behaviour is checked by a headless-Chrome smoke script, but there is
   no full Playwright suite, visual regression baseline, load test or chaos test.
-- CI does not call a real provider, run a real Redis or launch a browser; those
-  remain local/opt-in checks.
+- CI does not call a real provider; live Gemini tests remain opt-in. It does
+  run real Redis integration tests and a Docker-stack browser smoke run.
 - The dashboard has a single dark theme and no translation layer.
 - A public deployment needs a persistent Docker host plus managed Postgres and
   Redis. Vercel alone cannot run the gateway; hosting plans and payment methods

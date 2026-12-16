@@ -43,8 +43,8 @@ async def test_public_settings_keep_privacy_promises(client):
 
 
 @pytest.mark.asyncio
-async def test_models_payload_is_honest_about_one_provider(client):
-    response = await client.get("/api/models")
+async def test_models_payload_is_honest_about_one_provider(client, admin_headers):
+    response = await client.get("/api/models", headers=admin_headers)
     assert response.status_code == 200
     body = response.json()
 

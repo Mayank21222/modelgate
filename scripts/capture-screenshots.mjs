@@ -187,6 +187,16 @@ try {
   await send("Runtime.enable");
   await setViewport(1000);
 
+  await navigate("/", 2200);
+  await capture("login", false);
+  if (!ADMIN_PASSWORD) {
+    throw new Error("ADMIN_PASSWORD is required: the dashboard now requires administrator sign-in.");
+  }
+  if (!(await login())) {
+    throw new Error("Administrator sign-in failed; check ADMIN_PASSWORD and API_URL.");
+  }
+  await navigate("/", 5000);
+
   const pages = [
     ["overview", "/", 5000],
     ["playground", "/playground", 4500],
@@ -239,18 +249,8 @@ try {
   await sleep(1000);
   await capture("logs-detail", false);
 
-  if (ADMIN_PASSWORD) {
-    await navigate("/teams", 4000);
-    const signedIn = await login();
-    if (signedIn) {
-      await navigate("/teams", 5000);
-      await capture("teams-admin");
-    } else {
-      console.warn("Admin login failed; kept the read-only teams screenshot.");
-    }
-  } else {
-    console.warn("ADMIN_PASSWORD not set; skipped the admin-unlocked teams screenshot.");
-  }
+  await navigate("/teams", 5000);
+  await capture("teams-admin");
 
   console.log(`Screenshots written to ${OUT}`);
 } finally {

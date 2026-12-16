@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from .budgets import budget_snapshot, day_start, month_start
+from .budgets import budget_snapshot, load_usage_counters
 from .models import RequestLog, Team, utcnow
 from .schemas import iso_utc
 
@@ -58,7 +58,7 @@ def summarize(logs: list[RequestLog]) -> dict:
         "input_tokens": sum(log.input_tokens for log in logs),
         "output_tokens": sum(log.output_tokens for log in logs),
         "tokens": sum(log.input_tokens + log.output_tokens for log in logs),
-        "cost_usd": round(sum(float(log.cost_usd) for log in logs if log.status == "success"), 6),
+        "cost_usd": round(sum(float(log.cost_usd) for log in logs), 6),
         "avg_latency_ms": round(mean(latencies), 1) if latencies else 0.0,
         "p95_latency_ms": round(percentile([float(x) for x in latencies], 95), 1),
         "fallbacks": sum(1 for log in logs if log.fallback_used),
@@ -172,9 +172,7 @@ def timeseries(
                 "errors": sum(1 for log in group if log.status != "success"),
                 "input_tokens": sum(log.input_tokens for log in group),
                 "output_tokens": sum(log.output_tokens for log in group),
-                "cost_usd": round(
-                    sum(float(log.cost_usd) for log in group if log.status == "success"), 6
-                ),
+                "cost_usd": round(sum(float(log.cost_usd) for log in group), 6),
                 "avg_latency_ms": round(mean(latencies), 1) if latencies else 0.0,
                 "p95_latency_ms": round(percentile(latencies, 95), 1),
                 "fallbacks": sum(1 for log in group if log.fallback_used),
@@ -205,9 +203,8 @@ def breakdown(logs: list[RequestLog]) -> dict:
         )
         team["requests"] += 1
         team["tokens"] += log.input_tokens + log.output_tokens
-        if log.status == "success":
-            team["cost_usd"] += float(log.cost_usd)
-        else:
+        team["cost_usd"] += float(log.cost_usd)
+        if log.status != "success":
             team["errors"] += 1
 
         model = by_model.setdefault(
@@ -223,7 +220,7 @@ def breakdown(logs: list[RequestLog]) -> dict:
         )
         model["requests"] += 1
         model["tokens"] += log.input_tokens + log.output_tokens
-        model["cost_usd"] += float(log.cost_usd) if log.status == "success" else 0.0
+        model["cost_usd"] += float(log.cost_usd)
         model["errors"] += 1 if log.status != "success" else 0
         model["fallbacks"] += 1 if log.fallback_used else 0
 
@@ -233,7 +230,7 @@ def breakdown(logs: list[RequestLog]) -> dict:
         )
         provider["requests"] += 1
         provider["tokens"] += log.input_tokens + log.output_tokens
-        provider["cost_usd"] += float(log.cost_usd) if log.status == "success" else 0.0
+        provider["cost_usd"] += float(log.cost_usd)
 
         if log.error_category:
             by_error[log.error_category] += 1
@@ -322,14 +319,8 @@ async def overview(session: AsyncSession, registry: dict) -> dict:
 
 
 async def team_usage_rows(session: AsyncSession, teams: list[Team]) -> list[dict]:
-    now = utcnow()
-    month_logs = await load_logs(session, start=month_start(now), end=now)
-    today = day_start(now)
-    by_team: dict[str, list[RequestLog]] = defaultdict(list)
-    for log in month_logs:
-        by_team[log.team_id].append(log)
-
     team_ids = [team.id for team in teams]
+    usage = await load_usage_counters(session, team_ids)
     hydrated = {}
     if team_ids:
         rows = await session.execute(
@@ -340,9 +331,8 @@ async def team_usage_rows(session: AsyncSession, teams: list[Team]) -> list[dict
     output = []
     for team in teams:
         team = hydrated.get(team.id, team)
-        logs = by_team.get(team.id, [])
-        spend = sum(float(log.cost_usd) for log in logs if log.status == "success")
-        today_logs = [log for log in logs if log.created_at >= today]
+        counters = usage.get(team.id, {})
+        spend = float(counters.get("month_spend_usd", 0.0))
         output.append(
             {
                 "id": team.id,
@@ -362,10 +352,10 @@ async def team_usage_rows(session: AsyncSession, teams: list[Team]) -> list[dict
                 },
                 "budget": budget_snapshot(team, spend).to_dict(),
                 "usage": {
-                    "month_requests": len(logs),
-                    "month_tokens": sum(log.input_tokens + log.output_tokens for log in logs),
-                    "today_requests": len(today_logs),
-                    "today_tokens": sum(log.input_tokens + log.output_tokens for log in today_logs),
+                    "month_requests": int(counters.get("month_requests", 0)),
+                    "month_tokens": int(counters.get("month_tokens", 0)),
+                    "today_requests": int(counters.get("today_requests", 0)),
+                    "today_tokens": int(counters.get("today_tokens", 0)),
                 },
                 "keys": [
                     {

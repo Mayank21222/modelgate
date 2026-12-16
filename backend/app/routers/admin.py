@@ -34,6 +34,18 @@ logger = logging.getLogger(__name__)
 
 MAX_LOGIN_ATTEMPTS = 10
 LOGIN_WINDOW_SECONDS = 900
+LOGIN_ATTEMPT_LUA = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+local ttl = redis.call('TTL', KEYS[1])
+if ttl < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return {count, ttl}
+"""
 NON_NULL_TEAM_FIELDS = {"name", "monthly_budget_usd", "rpm_limit", "burst_limit", "active"}
 
 
@@ -79,17 +91,23 @@ async def admin_login(
     settings: Settings = request.app.state.settings
     redis = request.app.state.redis
     ip = client_ip(request)
-    throttle_key = f"modelgate:admin-login:{ip}"
+    ip_throttle_key = f"modelgate:admin-login:ip:{ip}"
+    global_throttle_key = "modelgate:admin-login:global"
     try:
-        attempts = await redis.incr(throttle_key)
-        if attempts == 1:
-            await redis.expire(throttle_key, LOGIN_WINDOW_SECONDS)
-        if attempts > MAX_LOGIN_ATTEMPTS:
-            ttl = await redis.ttl(throttle_key)
+        # The global bucket cannot be bypassed by rotating a forwarded header
+        # or connecting from another IP. The per-IP bucket adds local backoff.
+        attempts, ttl = await redis.eval(
+            LOGIN_ATTEMPT_LUA, 1, global_throttle_key, LOGIN_WINDOW_SECONDS
+        )
+        ip_attempts, ip_ttl = await redis.eval(
+            LOGIN_ATTEMPT_LUA, 1, ip_throttle_key, LOGIN_WINDOW_SECONDS
+        )
+        if int(attempts) > MAX_LOGIN_ATTEMPTS or int(ip_attempts) > MAX_LOGIN_ATTEMPTS:
+            retry_after = max(1, int(max(ttl, ip_ttl)))
             raise HTTPException(
                 status_code=429,
                 detail="Too many sign-in attempts. Try again later.",
-                headers={"Retry-After": str(max(1, ttl))},
+                headers={"Retry-After": str(retry_after)},
             )
     except RedisError as exc:
         raise HTTPException(
@@ -105,7 +123,7 @@ async def admin_login(
         raise HTTPException(status_code=401, detail="Incorrect administrator password.")
 
     try:
-        await redis.delete(throttle_key)
+        await redis.delete(global_throttle_key, ip_throttle_key)
     except RedisError:
         pass
     token, expires = create_admin_token(settings)

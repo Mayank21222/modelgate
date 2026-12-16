@@ -24,6 +24,10 @@ Generate values now; never commit them.
 | `ADMIN_PASSWORD` | Strong operator password for the dashboard. |
 | `ADMIN_JWT_SECRET` | ≥ 32 random bytes. Rotating it invalidates sessions. |
 | `DEMO_TEAM_KEY` | A fresh `sk-mg-…` value for the public playground. Must be chosen **before first boot**. |
+| `POSTGRES_PASSWORD` | Local Compose only: password for PostgreSQL and the API URL. |
+| `MODELGATE_DEMO_KEY` | Frontend server-only value that must match `DEMO_TEAM_KEY`. |
+
+There are no secret defaults in source or Compose. The API **fails at startup** if any of `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `DEMO_TEAM_KEY` or `LITELLM_MASTER_KEY` is empty, too short, a placeholder from `.env.example`, or one of the old public defaults. The error lists variable names only, never values.
 
 Locally everything lives in the root `.env`, which `.gitignore` excludes. Compose reads that file and injects `GEMINI_API_KEY` into the `api` and `litellm` services only; recreate those services after any change (`docker compose up -d api litellm`). In production use your host's secret manager, and never a `NEXT_PUBLIC_*` variable, which ships to the browser.
 
@@ -31,11 +35,12 @@ Generate locally:
 
 ```bash
 python3 -c "import secrets; print('sk-mg-' + secrets.token_urlsafe(32))"   # demo key
-python3 -c "import secrets; print(secrets.token_urlsafe(48))"               # JWT secret
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"               # JWT secret / admin password
 python3 -c "import secrets; print('sk-' + secrets.token_urlsafe(32))"       # LiteLLM master key
+python3 -c "import secrets; print(secrets.token_hex(24))"                   # Postgres password
 ```
 
-If you change `DEMO_TEAM_KEY` after the database has been seeded, the existing demo team keeps its old hash. Either rotate the demo key through the admin UI (create a new key and update `MODELGATE_DEMO_KEY`) or start from a fresh database.
+Update `POSTGRES_PASSWORD`, `DATABASE_URL` (if explicitly set), `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `LITELLM_MASTER_KEY`, `DEMO_TEAM_KEY` and `MODELGATE_DEMO_KEY` (same as `DEMO_TEAM_KEY`). If you change `DEMO_TEAM_KEY` after the database has been seeded, restart the API with both key values updated. Seeding adds the new key and revokes the old `Public demo key`; other keys you created are left unchanged. Rotating the local Postgres password also needs `ALTER USER modelgate WITH PASSWORD '<new>';` before recreating the API.
 
 ---
 
@@ -136,10 +141,12 @@ PUBLIC_GRAFANA_URL=                    # optional
 Notes:
 
 - Leave `GEMINI_API_KEY` empty to run the public demo in demo mode; the dashboard is still fully functional.
-- In production, startup rejects `GATEWAY_MODE=live` without a key and warns if admin defaults remain.
+- Startup rejects `GATEWAY_MODE=live` without a key and fails on empty, placeholder or previously public secrets (admin password, JWT secret, demo key, LiteLLM key), in every environment.
 - The demo key must also be set on Vercel as `MODELGATE_DEMO_KEY` (server-side env), and it must match the seeded team.
+- All dashboard read APIs except `/api/settings`, `/api/health` and `/api/meta` require an admin JWT. The dashboard shows a sign-in gate before loading data.
+- Login throttling uses atomic global + per-IP Redis counters. The API ignores the caller-controlled left-most `X-Forwarded-For`; it uses Cloudflare's `CF-Connecting-IP` when present, otherwise the socket peer address. If another proxy sits in front, make sure it overwrites that header.
 - Restrict `/metrics` at the edge if you do not run a private Prometheus network.
-- The API trusts `X-Forwarded-*` only as far as your proxy does; run behind HTTPS.
+- Run behind HTTPS.
 
 Verify after deploy:
 
@@ -263,16 +270,21 @@ If the playground returns `502`/`500`, check that `MODELGATE_API_URL` is reachab
 
 ## 6. Production checks
 
-- [ ] `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `LITELLM_MASTER_KEY` are not defaults.
-- [ ] `DEMO_TEAM_KEY` is fresh and only present in server-side envs.
+- [ ] `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `LITELLM_MASTER_KEY`, `DEMO_TEAM_KEY` are fresh non-placeholder values; API startup succeeds and would fail if any were the old public defaults.
+- [ ] `DEMO_TEAM_KEY` is present only in server-side envs; `MODELGATE_DEMO_KEY` on Vercel matches it. The old public demo key returns `401`.
 - [ ] `CORS_ORIGINS` lists the dashboard domain only.
 - [ ] HTTPS is enforced on both domains.
 - [ ] `GATEWAY_MODE=auto` and a valid Gemini key produce `mode=live` responses.
 - [ ] A wrong key returns `401`; a disallowed alias returns `403`; burst traffic returns `429`.
+- [ ] Dashboard read APIs without an admin token return `401`; admin sign-in opens the dashboard and `/api/playground`.
+- [ ] `/api/playground` rejects calls without an admin session and applies its per-visitor request limit.
+- [ ] Login throttling is atomic and cannot be bypassed by rotating `X-Forwarded-For`/`CF-Connecting-IP`; the front proxy overwrites client-IP headers correctly.
+- [ ] Monthly spend survives pruning old logs; rejected requests do not consume daily quota.
+- [ ] Backend tests cover reservation/concurrency and failed/disconnected stream charging; backend health shows Redis and database ready.
 - [ ] Logs contain metadata but no prompt/completion text.
 - [ ] `/metrics` is not publicly enumerable (restrict at the proxy) or is intentionally public for the demo.
-- [ ] Admin sign-in works and the default password is not documented in the public UI.
-- [ ] Retention job is running (`LOG_RETENTION_DAYS`).
+- [ ] Admin sign-in works and no credential hints are shown on the sign-in page.
+- [ ] Retention job is running (`LOG_RETENTION_DAYS`) and does not delete `usage_counters`.
 
 ## 7. Rollback
 
@@ -295,13 +307,23 @@ What is actually deployed and verified:
 Verified against the public URL (latest Production deployment `modelgate-3elvwsdz4`, aliased to <https://modelgate-zeta.vercel.app>, 2026-12-16):
 
 - All seven dashboard pages return `200`; an unknown path returns the custom `404`
-  page.
+  page. The dashboard now shows the sign-in gate until `ADMIN_PASSWORD` is entered.
 - `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 node scripts/ui-smoke.mjs`
-  → `43/43` browser checks passed (pages, skip links, overflow, custom 404,
-  Overview API-failure retry and recovery, dropdown mouse and keyboard use,
-  Clear filters, modal focus, Reset flow, mobile navigation, zero console errors).
-- `POST https://modelgate-zeta.vercel.app/api/playground` → `200`, `mode=live`,
+  → `46/46` browser checks passed. The run checks sign-in gate, unauthenticated
+  playground rejection (`401`), sign-in, all pages, skip links, overflow, custom
+  404, Overview API-failure retry and recovery, dropdown mouse and keyboard use,
+  Clear filters, modal focus, Reset flow, mobile navigation and zero console errors.
+- Dashboard read APIs (`/api/overview`, `/api/analytics/*`, `/api/logs`, `/api/teams`,
+  `/api/models`) return `401` without an admin token.
+- `POST /api/playground` without a session returns `401 admin_session_required`;
+  with an admin session it returns `200`, `mode=live`,
   `served_model=gemini/gemini-2.5-flash`, `provider=google`, `cost_source=litellm`.
+- The old public default demo key returns `401 invalid_api_key`; the rotated key
+  in local `.env` and the updated Vercel `MODELGATE_DEMO_KEY` work, and the old
+  stored demo key is marked revoked.
+- Local backend tests: `53 passed, 2 skipped` (two opt-in live Gemini tests);
+  real Redis integration tests pass; frontend Node tests `4 passed`; browser
+  smoke `46/46` locally and against the public URL.
 - `API_URL=<tunnel> ./scripts/demo.py` → normal request, simulated fallback,
   `429` with `Retry-After`, `402 budget_exceeded`, and all four Prometheus
   series present.
@@ -318,7 +340,17 @@ MODELGATE_DEMO_KEY=sk-mg-<demo key>
 ```
 
 `MODELGATE_DEMO_KEY` and `MODELGATE_API_URL` are server-side only; the browser
-never receives the demo key.
+never receives the demo key. The public dashboard requires a sign-in; share the
+`ADMIN_PASSWORD` separately if visitors need access to the demo.
+
+After rotating `DEMO_TEAM_KEY`, update the Vercel value before redeploying:
+
+```bash
+cd frontend
+vercel env rm MODELGATE_DEMO_KEY production --yes
+printf '%s\n' "<new demo key>" | vercel env add MODELGATE_DEMO_KEY production
+vercel --prod --yes
+```
 
 ### Why the API is not on Vercel
 

@@ -23,7 +23,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +43,19 @@ const CANDIDATES = [
 ].filter(Boolean);
 const CHROME = CANDIDATES.find((candidate) => existsSync(candidate));
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+function envValue(name) {
+  if (process.env[name]) return process.env[name];
+  const envFile = join(ROOT, ".env");
+  if (!existsSync(envFile)) return undefined;
+  for (const line of readFileSync(envFile, "utf8").split("\n")) {
+    const match = line.match(new RegExp(`^${name}=(.*)$`));
+    if (match) return match[1].trim().replace(/^["']|["']$/g, "");
+  }
+  return undefined;
+}
+
+const ADMIN_PASSWORD = envValue("ADMIN_PASSWORD");
 
 if (!CHROME) {
   console.error("Chrome/Chromium was not found. Set CHROME_PATH to the browser binary.");
@@ -209,6 +222,53 @@ try {
   await send("Runtime.enable");
   await send("Network.enable");
   await setViewport(1440, 1000);
+
+  await navigate("/", 1800);
+  const loginScreen = await evaluate(
+    `Boolean(document.getElementById("admin-password")) && document.body.innerText.includes("Administrator sign-in")`,
+  );
+  check("Dashboard requires administrator sign-in", loginScreen);
+
+  const unauthPlayground = await evaluate(
+    `(async () => {
+      const response = await fetch("/api/playground", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "modelgate-fast", messages: [{ role: "user", content: "hello" }] }),
+      });
+      return response.status;
+    })()`,
+    true,
+  );
+  check(
+    "Playground route rejects calls without an admin session",
+    unauthPlayground === 401,
+    `status=${unauthPlayground}`,
+  );
+
+  if (!ADMIN_PASSWORD) {
+    throw new Error("ADMIN_PASSWORD is required for the signed-in smoke checks.");
+  }
+  await evaluate(
+    `(() => {
+      const input = document.getElementById("admin-password");
+      if (!input) return false;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(input, ${JSON.stringify(ADMIN_PASSWORD)});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    })()`,
+  );
+  await sleep(250);
+  await clickByLabel("Unlock admin");
+  const signedIn = await waitFor(
+    `!document.getElementById("admin-password") && Boolean(document.querySelector("main h1")) && !document.body.innerText.includes("Administrator sign-in")`,
+    10000,
+  );
+  check("Administrator sign-in opens the dashboard", signedIn);
+  if (!signedIn) {
+    throw new Error("Administrator sign-in failed. Check ADMIN_PASSWORD and the API URL.");
+  }
 
   const pages = [
     ["/", "Overview"],

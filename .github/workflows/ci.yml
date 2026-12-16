@@ -16,6 +16,18 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      REDIS_URL: redis://localhost:6379/15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,7 +43,7 @@ jobs:
         run: python -m py_compile ../scripts/demo.py
 
   frontend:
-    name: Frontend typecheck and build
+    name: Frontend tests, typecheck and build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -46,12 +58,65 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm test
       - run: npm run typecheck
       - run: npm run build
       - name: Check screenshot script syntax
         run: node --check ../scripts/capture-screenshots.mjs
       - name: Check UI smoke script syntax
         run: node --check ../scripts/ui-smoke.mjs
+
+  browser-smoke:
+    name: Browser UI smoke (Docker stack)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: browser-actions/setup-chrome@v1
+      - name: Write CI environment for the demo stack
+        run: |
+          cat > .env <<'EOF'
+          ENVIRONMENT=development
+          GATEWAY_MODE=demo
+          GEMINI_API_KEY=
+          POSTGRES_PASSWORD=ci-postgres-password-not-secret
+          ADMIN_PASSWORD=ci-admin-password-not-secret
+          ADMIN_JWT_SECRET=ci-jwt-secret-with-at-least-32-characters
+          LITELLM_MASTER_KEY=sk-litellm-ci-master-not-secret
+          DEMO_TEAM_KEY=sk-mg-ci-demo-key-not-secret-0123456789
+          MODELGATE_DEMO_KEY=sk-mg-ci-demo-key-not-secret-0123456789
+          NEXT_PUBLIC_API_URL=http://localhost:8000
+          MODELGATE_API_URL=http://localhost:8000
+          CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+          LOG_RETENTION_DAYS=30
+          EOF
+      - name: Start demo stack
+        run: docker compose up -d --build postgres redis litellm api frontend
+      - name: Wait for API and dashboard
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/health/ready >/dev/null 2>&1 \
+              && curl -fsS http://localhost:3000 >/dev/null 2>&1; then
+              echo "Stack is ready"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Stack did not become ready in time"
+          docker compose ps
+          docker compose logs --tail=100
+          exit 1
+      - name: Run 46 browser checks
+        env:
+          BASE_URL: http://localhost:3000
+          SKIP_SCREENSHOTS: "1"
+          ADMIN_PASSWORD: ci-admin-password-not-secret
+        run: node scripts/ui-smoke.mjs
+      - name: Show stack logs on failure
+        if: failure()
+        run: docker compose logs --tail=200
 
   docker:
     name: API container build

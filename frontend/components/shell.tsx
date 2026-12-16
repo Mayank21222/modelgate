@@ -21,6 +21,7 @@ import {
 import { API_URL } from "@/lib/api";
 import { cn } from "@/lib/format";
 import { useHealth } from "@/lib/use-health";
+import { AdminLoginCard, useAdminSession } from "@/components/admin";
 
 const NAV = [
   {
@@ -177,6 +178,7 @@ export function ConnectionBanner() {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const admin = useAdminSession();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
@@ -241,6 +243,46 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </div>
     </div>
   );
+
+  if (!admin.ready) {
+    return (
+      <div className="grid min-h-screen place-items-center px-4 text-[12px] text-faint">
+        Checking administrator session…
+      </div>
+    );
+  }
+
+  if (!admin.isAdmin) {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-4">
+        <main id="main-content" tabIndex={-1} className="w-full max-w-md outline-none">
+          <div className="panel overflow-hidden">
+            <div className="flex items-center gap-3 border-b border-line px-5 py-4">
+              <LogoMark />
+              <div className="leading-tight">
+                <h1 className="text-[15px] font-semibold tracking-[-0.01em] text-fg">
+                  Administrator sign-in
+                </h1>
+                <p className="mt-0.5 font-mono text-[9px] tracking-[0.14em] text-faint uppercase">
+                  ModelGate dashboard
+                </p>
+              </div>
+            </div>
+            <div className="space-y-3 px-5 py-5">
+              <p className="text-[12px] leading-relaxed text-muted">
+                Team budgets, key prefixes, request logs and analytics require an administrator
+                session. Sign in to open the dashboard.
+              </p>
+              <AdminLoginCard onLogin={admin.login} />
+              <p className="font-mono text-[9.5px] leading-relaxed text-faint">
+                THE PASSWORD IS CHECKED ON THE SERVER · SESSION ENDS WHEN THE TAB CLOSES
+              </p>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen lg:flex">

@@ -48,7 +48,7 @@ async def test_demo_fallback_simulation_is_explicit(client, demo_headers):
 
 
 @pytest.mark.asyncio
-async def test_invalid_model_rejected_and_logged(client, demo_headers):
+async def test_invalid_model_rejected_and_logged(client, demo_headers, admin_headers):
     response = await client.post(
         "/v1/chat/completions",
         headers=demo_headers,
@@ -56,7 +56,7 @@ async def test_invalid_model_rejected_and_logged(client, demo_headers):
     )
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "model_not_found"
-    logs = (await client.get("/api/logs?range=24h")).json()["data"]
+    logs = (await client.get("/api/logs?range=24h", headers=admin_headers)).json()["data"]
     assert logs[0]["error_category"] == "model_not_found"
 
 
@@ -91,7 +91,9 @@ async def test_missing_or_invalid_api_key(client):
 
 
 @pytest.mark.asyncio
-async def test_redis_token_bucket_rejects_after_burst(client, demo_headers, settings):
+async def test_redis_token_bucket_rejects_after_burst(
+    client, demo_headers, settings, admin_headers
+):
     # Demo burst is 5 by default in tests (settings default).
     for index in range(settings.demo_burst_limit):
         response = await client.post(
@@ -113,12 +115,12 @@ async def test_redis_token_bucket_rejects_after_burst(client, demo_headers, sett
     assert int(rejected.headers["retry-after"]) >= 1
     assert rejected.headers["x-ratelimit-remaining"] == "0"
 
-    logs = (await client.get("/api/logs?range=24h")).json()["data"]
+    logs = (await client.get("/api/logs?range=24h", headers=admin_headers)).json()["data"]
     assert logs[0]["error_category"] == "rate_limit"
 
 
 @pytest.mark.asyncio
-async def test_budget_exhaustion_hard_rejects(client, demo_headers, app):
+async def test_budget_exhaustion_hard_rejects(client, demo_headers, app, admin_headers):
     team = await demo_team(app)
     async with app.state.sessionmaker() as session:
         await session.execute(
@@ -135,7 +137,7 @@ async def test_budget_exhaustion_hard_rejects(client, demo_headers, app):
     assert response.status_code == 402
     assert response.json()["error"]["code"] == "budget_exceeded"
 
-    teams = (await client.get("/api/teams")).json()["data"]
+    teams = (await client.get("/api/teams", headers=admin_headers)).json()["data"]
     demo = next(row for row in teams if row["slug"] == "demo-sandbox")
     assert demo["budget"]["status"] == "exceeded"
     assert demo["budget"]["remaining_usd"] == 0
@@ -163,7 +165,7 @@ async def test_daily_request_limit(client, demo_headers, app):
 
 
 @pytest.mark.asyncio
-async def test_team_usage_attribution_and_log_redaction(client, demo_headers, app):
+async def test_team_usage_attribution_and_log_redaction(client, demo_headers, app, admin_headers):
     prompt = "super-secret-prompt-marker"
     response = await client.post(
         "/v1/chat/completions",
@@ -173,13 +175,13 @@ async def test_team_usage_attribution_and_log_redaction(client, demo_headers, ap
     assert response.status_code == 200
     request_id = response.json()["modelgate"]["request_id"]
 
-    teams = (await client.get("/api/teams")).json()["data"]
+    teams = (await client.get("/api/teams", headers=admin_headers)).json()["data"]
     demo = next(row for row in teams if row["slug"] == "demo-sandbox")
     assert demo["usage"]["month_requests"] == 1
     assert demo["usage"]["month_tokens"] > 0
     assert demo["keys"][0]["prefix"].startswith("sk-mg-")
 
-    logs = (await client.get("/api/logs?range=24h")).json()["data"]
+    logs = (await client.get("/api/logs?range=24h", headers=admin_headers)).json()["data"]
     row = next(item for item in logs if item["request_id"] == request_id)
     assert row["team"]["slug"] == "demo-sandbox"
     assert row["requested_model"] == "modelgate-fast"

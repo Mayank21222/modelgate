@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .config import Settings
 from .model_registry import ModelSpec
-from .models import ApiKey, Team
+from .models import ApiKey, Team, utcnow
 from .security import hash_api_key
 
 logger = logging.getLogger(__name__)
@@ -113,7 +113,7 @@ async def seed_data(
         existing = await session.scalar(select(ApiKey).where(ApiKey.key_hash == key_hash))
         if existing is None:
             # Use the configured demo key verbatim so the frontend server can
-            # authenticate; it is public by design but heavily limited.
+            # authenticate; it is server-side only and heavily limited.
             session.add(
                 ApiKey(
                     team_id=demo.id,
@@ -126,5 +126,22 @@ async def seed_data(
             logger.info(
                 "Seeded demo key",
                 extra={"team_slug": demo.slug, "key_prefix": raw_demo_key[:7] + "…"},
+            )
+        # A rotated DEMO_TEAM_KEY must invalidate the previous public demo key.
+        stale_keys = (
+            await session.execute(
+                select(ApiKey).where(
+                    ApiKey.team_id == demo.id,
+                    ApiKey.name == "Public demo key",
+                    ApiKey.key_hash != key_hash,
+                    ApiKey.revoked_at.is_(None),
+                )
+            )
+        ).scalars()
+        for stale in stale_keys:
+            stale.revoked_at = utcnow()
+            logger.info(
+                "Revoked stale public demo key",
+                extra={"team_slug": demo.slug, "key_prefix": stale.key_prefix},
             )
         await session.commit()

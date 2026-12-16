@@ -65,7 +65,7 @@ async def test_admin_can_create_team_key_and_audit(client, admin_headers, app):
     assert payload["prefix"] == payload["key"][:14]
     assert "warning" in payload
 
-    teams = (await client.get("/api/teams")).json()["data"]
+    teams = (await client.get("/api/teams", headers=admin_headers)).json()["data"]
     stored = next(row for row in teams if row["slug"] == "platform")
     assert stored["keys"][0]["prefix"] == payload["prefix"]
     assert "key" not in stored["keys"][0]
@@ -155,7 +155,7 @@ async def test_update_team_rejects_null_required_fields(client, admin_headers, a
 
 @pytest.mark.asyncio
 async def test_demo_key_cannot_be_last_revoked(client, admin_headers):
-    teams = (await client.get("/api/teams")).json()["data"]
+    teams = (await client.get("/api/teams", headers=admin_headers)).json()["data"]
     demo = next(row for row in teams if row["slug"] == "demo-sandbox")
     key_id = demo["keys"][0]["id"]
     response = await client.post(f"/api/keys/{key_id}/revoke", headers=admin_headers)
@@ -164,11 +164,11 @@ async def test_demo_key_cannot_be_last_revoked(client, admin_headers):
 
 
 @pytest.mark.asyncio
-async def test_public_endpoints_do_not_expose_secrets(client):
+async def test_public_endpoints_do_not_expose_secrets(client, admin_headers):
     settings = (await client.get("/api/settings")).json()
     assert "GEMINI_API_KEY" not in str(settings)
     assert "gemini" in str(settings).lower()
-    teams = (await client.get("/api/teams")).json()["data"]
+    teams = (await client.get("/api/teams", headers=admin_headers)).json()["data"]
     for team in teams:
         for key in team["keys"]:
             assert "key" not in key

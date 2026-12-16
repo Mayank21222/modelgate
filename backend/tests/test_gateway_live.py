@@ -70,6 +70,16 @@ async def live_client(live_app):
         yield http
 
 
+@pytest.fixture
+async def live_admin_headers(live_client, live_settings):
+    response = await live_client.post(
+        "/api/admin/login",
+        json={"password": live_settings.admin_password.get_secret_value()},
+    )
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_successful_gemini_request_through_litellm(live_client):
@@ -112,7 +122,7 @@ async def test_successful_gemini_request_through_litellm(live_client):
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_fallback_headers_and_logging(live_client, live_app):
+async def test_fallback_headers_and_logging(live_client, live_app, live_admin_headers):
     respx.post("http://litellm.test/v1/chat/completions").mock(
         return_value=httpx.Response(
             200,
@@ -140,7 +150,7 @@ async def test_fallback_headers_and_logging(live_client, live_app):
     assert fallback["to"] == "modelgate-fallback"
     assert response.headers["x-modelgate-fallback"] == "true"
 
-    logs = (await live_client.get("/api/logs?range=24h")).json()["data"]
+    logs = (await live_client.get("/api/logs?range=24h", headers=live_admin_headers)).json()["data"]
     row = next(
         item for item in logs if item["request_id"] == response.json()["modelgate"]["request_id"]
     )
@@ -192,7 +202,7 @@ async def test_missing_provider_cost_uses_local_price_table(live_client):
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_provider_timeout_is_normalized(live_client):
+async def test_provider_timeout_is_normalized(live_client, live_admin_headers):
     respx.post("http://litellm.test/v1/chat/completions").mock(
         side_effect=httpx.ReadTimeout("upstream timed out")
     )
@@ -206,7 +216,7 @@ async def test_provider_timeout_is_normalized(live_client):
     assert body["error"]["code"] == "upstream_timeout"
     assert body["modelgate"]["category"] == "timeout"
 
-    logs = (await live_client.get("/api/logs?range=24h")).json()["data"]
+    logs = (await live_client.get("/api/logs?range=24h", headers=live_admin_headers)).json()["data"]
     assert any(log["error_category"] == "timeout" for log in logs)
 
 
@@ -233,7 +243,7 @@ async def test_provider_error_is_normalized_without_leaking_secrets(live_client)
 
 @pytest.mark.asyncio
 @respx.mock
-async def test_streaming_relay_and_usage(live_client, live_app):
+async def test_streaming_relay_and_usage(live_client, live_app, live_admin_headers):
     sse = (
         'data: {"id":"1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}\n\n'  # noqa: E501
         'data: {"id":"1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}\n\n'  # noqa: E501
@@ -264,11 +274,115 @@ async def test_streaming_relay_and_usage(live_client, live_app):
     import asyncio
 
     await asyncio.sleep(0.05)
-    logs = (await live_client.get("/api/logs?range=24h")).json()["data"]
+    logs = (await live_client.get("/api/logs?range=24h", headers=live_admin_headers)).json()["data"]
     row = next(item for item in logs if item["request_id"] == request_id)
     assert row["stream"] is True
     assert row["input_tokens"] == 5
     assert row["output_tokens"] == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_failed_stream_is_logged_and_charged(live_client, live_admin_headers):
+    class BrokenStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield (
+                b'data: {"choices":[{"index":0,"delta":{"content":'
+                b'"Partial answer that was streamed"}}]}\n\n'
+            )
+            raise httpx.ReadError("stream broke")
+
+    headers = litellm_headers()
+    headers.pop("x-litellm-response-cost")
+    headers["content-type"] = "text/event-stream"
+    respx.post("http://litellm.test/v1/chat/completions").mock(
+        return_value=httpx.Response(200, stream=BrokenStream(), headers=headers)
+    )
+    async with live_client.stream(
+        "POST",
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {DEMO_KEY}"},
+        json={
+            "model": "modelgate-fast",
+            "messages": [{"role": "user", "content": "partial stream failure test"}],
+            "stream": True,
+        },
+    ) as response:
+        assert response.status_code == 200
+        text = "".join([chunk async for chunk in response.aiter_text()])
+        request_id = response.headers["x-modelgate-request-id"]
+    assert "stream_error" in text or "unexpectedly" in text
+
+    logs = (await live_client.get("/api/logs?range=24h", headers=live_admin_headers)).json()["data"]
+    row = next(item for item in logs if item["request_id"] == request_id)
+    assert row["status"] == "error"
+    assert row["error_category"] == "stream_error"
+    assert row["stream"] is True
+    assert row["cost_usd"] > 0
+    assert row["input_tokens"] > 0
+    assert row["output_tokens"] > 0
+
+    teams = (await live_client.get("/api/teams", headers=live_admin_headers)).json()["data"]
+    demo = next(item for item in teams if item["slug"] == "demo-sandbox")
+    assert demo["budget"]["month_spend_usd"] >= row["cost_usd"]
+
+    metrics = (await live_client.get("/metrics")).text
+    gauge = [
+        line
+        for line in metrics.splitlines()
+        if line.startswith("modelgate_gateway_active_requests ")
+    ]
+    assert gauge and float(gauge[-1].split()[-1]) == 0.0
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_disconnected_stream_still_writes_log(live_client, live_admin_headers):
+    class SlowStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            import asyncio
+
+            for index in range(20):
+                yield (
+                    b'data: {"choices":[{"index":0,"delta":{"content":'
+                    + f'"chunk-{index}"'.encode()
+                    + b"}}]}\n\n"
+                )
+                await asyncio.sleep(0.01)
+
+    headers = litellm_headers()
+    headers["content-type"] = "text/event-stream"
+    respx.post("http://litellm.test/v1/chat/completions").mock(
+        return_value=httpx.Response(200, stream=SlowStream(), headers=headers)
+    )
+    async with live_client.stream(
+        "POST",
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {DEMO_KEY}"},
+        json={
+            "model": "modelgate-fast",
+            "messages": [{"role": "user", "content": "cancel stream"}],
+            "stream": True,
+        },
+    ) as response:
+        assert response.status_code == 200
+        request_id = response.headers["x-modelgate-request-id"]
+        async for _chunk in response.aiter_text():
+            break
+
+    import asyncio
+
+    found = None
+    for _ in range(30):
+        await asyncio.sleep(0.05)
+        logs = (await live_client.get("/api/logs?range=24h", headers=live_admin_headers)).json()[
+            "data"
+        ]
+        found = next((item for item in logs if item["request_id"] == request_id), None)
+        if found is not None:
+            break
+    assert found is not None
+    assert found["stream"] is True
 
 
 def test_live_mode_requires_gemini_key(tmp_path):

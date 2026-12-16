@@ -105,10 +105,17 @@ async def require_admin(
 
 
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip()[:64]
-    return (request.client.host if request.client else "unknown")[:64]
+    """Return a client address without trusting arbitrary request headers.
+
+    Cloudflare overwrites ``CF-Connecting-IP`` at its edge, so it is preferred
+    when present. Direct clients use the socket peer address. The left-most
+    ``X-Forwarded-For`` value is never trusted because any caller can forge it.
+    """
+    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    if cf_ip:
+        return cf_ip[:64]
+    peer = request.client.host if request.client else "unknown"
+    return peer[:64]
 
 
 def team_allowed_models(team: Team, registry: dict) -> list[str]:

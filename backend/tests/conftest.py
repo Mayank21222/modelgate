@@ -6,10 +6,12 @@ import fakeredis.aioredis
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
+from app.budgets import day_start, month_start
 from app.config import Settings
 from app.main import create_app
-from app.models import RequestLog
+from app.models import RequestLog, UsageCounter, utcnow
 
 DEMO_KEY = "sk-mg-demo-test-key-0123456789abcdef"
 
@@ -109,6 +111,42 @@ async def create_request_log(
             client="test",
         )
         session.add(log)
+        now = utcnow()
+        month_row = await session.scalar(
+            select(UsageCounter).where(
+                UsageCounter.team_id == team_id,
+                UsageCounter.window_type == "month",
+                UsageCounter.window_start == month_start(now),
+            )
+        )
+        if month_row is None:
+            month_row = UsageCounter(
+                team_id=team_id,
+                window_type="month",
+                window_start=month_start(now),
+                spend_usd=Decimal("0"),
+            )
+            session.add(month_row)
+        month_row.spend_usd = Decimal(str(month_row.spend_usd or 0)) + Decimal(str(cost))
+        month_row.requests = int(month_row.requests or 0) + 1
+        month_row.tokens = int(month_row.tokens or 0) + input_tokens + output_tokens
+        day_row = await session.scalar(
+            select(UsageCounter).where(
+                UsageCounter.team_id == team_id,
+                UsageCounter.window_type == "day",
+                UsageCounter.window_start == day_start(now),
+            )
+        )
+        if day_row is None:
+            day_row = UsageCounter(
+                team_id=team_id,
+                window_type="day",
+                window_start=day_start(now),
+                spend_usd=Decimal("0"),
+            )
+            session.add(day_row)
+        day_row.requests = int(day_row.requests or 0) + 1
+        day_row.tokens = int(day_row.tokens or 0) + input_tokens + output_tokens
         await session.commit()
     return log
 

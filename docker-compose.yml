@@ -5,7 +5,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-modelgate}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-modelgate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-modelgate}
     ports:
       - "5432:5432"
@@ -34,7 +34,7 @@ services:
     image: ghcr.io/berriai/litellm:v1.113.4
     command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "1"]
     environment:
-      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-litellm-master-local}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Set LITELLM_MASTER_KEY in .env}
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_PRIMARY_DEPLOYMENT: ${GEMINI_PRIMARY_DEPLOYMENT:-gemini/gemini-2.5-flash}
@@ -65,18 +65,18 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       GATEWAY_MODE: ${GATEWAY_MODE:-auto}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-modelgate}:${POSTGRES_PASSWORD:-modelgate}@postgres:5432/${POSTGRES_DB:-modelgate}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-modelgate}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-modelgate}
       REDIS_URL: redis://redis:6379/0
       LITELLM_BASE_URL: http://litellm:4000
-      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-litellm-master-local}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Set LITELLM_MASTER_KEY in .env}
       LITELLM_TIMEOUT_SECONDS: ${LITELLM_TIMEOUT_SECONDS:-45}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_PRIMARY_DEPLOYMENT: ${GEMINI_PRIMARY_DEPLOYMENT:-gemini/gemini-2.5-flash}
       GEMINI_FALLBACK_DEPLOYMENT: ${GEMINI_FALLBACK_DEPLOYMENT:-gemini/gemini-3.5-flash}
       GEMINI_PRO_DEPLOYMENT: ${GEMINI_PRO_DEPLOYMENT:-gemini/gemini-3.1-pro-preview}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-modelgate-admin}
-      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:-local-jwt-secret-change-before-deploying-32b}
-      DEMO_TEAM_KEY: ${DEMO_TEAM_KEY:-sk-mg-demo-local-only-7f5c1c}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:?Set ADMIN_JWT_SECRET in .env}
+      DEMO_TEAM_KEY: ${DEMO_TEAM_KEY:?Set DEMO_TEAM_KEY in .env}
       DEMO_RPM_LIMIT: ${DEMO_RPM_LIMIT:-10}
       DEMO_BURST_LIMIT: ${DEMO_BURST_LIMIT:-5}
       DEMO_DAILY_REQUESTS: ${DEMO_DAILY_REQUESTS:-200}
@@ -176,7 +176,7 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       MODELGATE_API_URL: http://api:8000
-      MODELGATE_DEMO_KEY: ${DEMO_TEAM_KEY:-sk-mg-demo-local-only-7f5c1c}
+      MODELGATE_DEMO_KEY: ${MODELGATE_DEMO_KEY:?Set MODELGATE_DEMO_KEY in .env (must match DEMO_TEAM_KEY)}
     ports:
       - "3000:3000"
     depends_on:

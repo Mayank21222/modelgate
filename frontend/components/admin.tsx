@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { KeyRound, LockKeyhole, LogOut, ShieldCheck } from "lucide-react";
 
-import { api, clearAdminSession, errorMessage, getAdminExpiry, getAdminToken, setAdminSession } from "@/lib/api";
+import { api, clearAdminSession, errorMessage, getAdminExpiry, getAdminToken, setAdminSession, SESSION_EVENT } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { Badge, Button, Field } from "@/components/ui";
 
@@ -20,9 +20,14 @@ export function useAdminSession() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    setToken(getAdminToken());
-    setExpiry(getAdminExpiry());
+    const sync = () => {
+      setToken(getAdminToken());
+      setExpiry(getAdminExpiry());
+    };
+    sync();
     setReady(true);
+    window.addEventListener(SESSION_EVENT, sync);
+    return () => window.removeEventListener(SESSION_EVENT, sync);
   }, []);
 
   const login = useCallback(async (password: string) => {

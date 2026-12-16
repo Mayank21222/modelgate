@@ -6,6 +6,13 @@ export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:800
 const TOKEN_KEY = "modelgate.admin.token";
 const EXPIRY_KEY = "modelgate.admin.expiry";
 
+export const SESSION_EVENT = "modelgate:session-changed";
+
+export function notifySessionChanged() {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(SESSION_EVENT));
+}
+
 export class ApiError extends Error {
   status: number;
   code: string | null;
@@ -44,12 +51,14 @@ export function setAdminSession(token: string, expiresAt: string) {
   if (typeof window === "undefined") return;
   window.sessionStorage.setItem(TOKEN_KEY, token);
   window.sessionStorage.setItem(EXPIRY_KEY, expiresAt);
+  notifySessionChanged();
 }
 
 export function clearAdminSession() {
   if (typeof window === "undefined") return;
   window.sessionStorage.removeItem(TOKEN_KEY);
   window.sessionStorage.removeItem(EXPIRY_KEY);
+  notifySessionChanged();
 }
 
 export function getAdminExpiry(): string | null {
@@ -74,16 +83,20 @@ export async function api<T>(
 ): Promise<T> {
   const headers = new Headers(init.headers);
   if (!headers.has("Content-Type") && init.body) headers.set("Content-Type", "application/json");
-  if (options.admin) {
-    const token = getAdminToken();
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-  }
+  const token = getAdminToken();
+  // Dashboard read and write endpoints require the admin session. Attach it to
+  // every API call when present; the login endpoint simply ignores it.
+  if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
   const response = await fetch(`${API_URL}${path}`, {
     ...init,
     headers,
     cache: "no-store",
     signal: options.signal,
   });
+  if (response.status === 401 && token && path !== "/api/admin/login") {
+    clearAdminSession();
+    notifySessionChanged();
+  }
   const body = await parseBody(response);
   if (!response.ok) {
     const errorObj =

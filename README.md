@@ -6,13 +6,13 @@ A multi-tenant LLM gateway you can actually inspect: an OpenAI-compatible API, p
 
 The project is a reference implementation, not a hosted product. It runs end to end in Docker with **no Gemini key** by answering in a clearly labelled demo mode, and switches to real Gemini traffic when `GEMINI_API_KEY` is present.
 
-**Status:** the full stack is verified locally. The dashboard is redeployed on Vercel (2026-12-16) and passes a 43-check headless-Chrome UI smoke test against the public URL. The API still needs a permanent host, so the public dashboard is currently bridged to the local Docker stack through a Cloudflare tunnel. Details and exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Source and CI: <https://github.com/Mayank21222/modelgate>.
+**Status:** the full stack is verified locally. The dashboard is redeployed on Vercel (2026-12-16) and passes a 46-check headless-Chrome UI smoke test against the public URL. The dashboard now requires administrator sign-in for its read and write APIs. The API still needs a permanent host, so the public dashboard is currently bridged to the local Docker stack through a Cloudflare tunnel. Details and exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Source and CI: <https://github.com/Mayank21222/modelgate>.
 
 ### Live dashboard
 
-- **Dashboard:** <https://modelgate-zeta.vercel.app> — Next.js on Vercel, project `modelgate`.
+- **Dashboard:** <https://modelgate-zeta.vercel.app> — Next.js on Vercel, project `modelgate`. Sign in with the `ADMIN_PASSWORD` from the local `.env`; without a session the dashboard shows only the sign-in screen.
 - **API:** no permanent host yet. The deployed dashboard calls the FastAPI service running in this repository's Docker stack through a Cloudflare quick tunnel (`cloudflared tunnel --url http://localhost:8000`). That bridge is a demo, not production: when the tunnel process or the host machine stops, the dashboard shows its explicit *"Dashboard cannot reach the gateway API"* state instead of data.
-- **Proof it is wired end to end:** `API_URL=<tunnel> ./scripts/demo.py` passes against the public API, the Vercel `/api/playground` route returns `mode=live` with `served_model=gemini/gemini-2.5-flash` and `provider=google`, and `BASE_URL=https://modelgate-zeta.vercel.app node scripts/ui-smoke.mjs` passes all 43 browser checks. Screenshots in `docs/screenshots/` are captured from the local Docker stack in live mode.
+- **Proof it is wired end to end:** `API_URL=<tunnel> ./scripts/demo.py` passes against the public API, the Vercel `/api/playground` route rejects calls without an admin session (`401`) and returns `mode=live` with `served_model=gemini/gemini-2.5-flash` and `provider=google` after sign-in, and `BASE_URL=https://modelgate-zeta.vercel.app node scripts/ui-smoke.mjs` passes all 46 browser checks. Screenshots in `docs/screenshots/` are captured from the local Docker stack in live mode.
 
 To make the deployment permanent, host the API + LiteLLM + PostgreSQL + Redis on a container host (Railway, Render, Fly.io, a VM), then set `NEXT_PUBLIC_API_URL` and `MODELGATE_API_URL` to that HTTPS URL, add the dashboard origin to `CORS_ORIGINS`, and redeploy both halves. Vercel alone cannot run LiteLLM, Redis or PostgreSQL.
 
@@ -25,7 +25,7 @@ To make the deployment permanent, host the API + LiteLLM + PostgreSQL + Redis on
 | Dashboard | Playground, models, teams, usage, logs, settings | Next.js 16 / React 19 / Tailwind 4 / Recharts |
 | Management API | Tenancy, auth, budgets, quotas, analytics, admin | FastAPI + SQLAlchemy 2 (async) |
 | Gateway engine | Provider translation, retries, cooldowns, fallback | LiteLLM Proxy (pinned image) |
-| State | Teams, hashed keys, request metadata, audit | PostgreSQL (SQLite in tests) |
+| State | Teams, hashed keys, request metadata, audit, durable budget counters | PostgreSQL (SQLite in tests) |
 | Limits | Atomic token bucket shared across replicas | Redis + Lua script |
 | Observability | Metrics, traces, dashboards | Prometheus, OpenTelemetry, Jaeger, Grafana |
 
@@ -75,7 +75,7 @@ All screenshots are from the local Docker stack in live mode: the Playground and
 - **Modals** move focus into the dialog, trap Tab, label the dialog with its title and description, close on Escape and restore focus on close.
 - **Navigation** has a skip-to-content link, `aria-current` on the active page, a skip link target on `main`, and a mobile drawer that closes with Escape and no longer overlaps the version badge.
 - **Failure states**: API-unreachable banner, distinct error pages (`app/error.tsx`, `app/global-error.tsx`), custom 404 page, retry cards on Overview, Models, Logs, Usage and Settings when their API fails, loading skeletons and empty states. All motion respects `prefers-reduced-motion`.
-- **Privacy**: the public UI does not show administrator password hints. Admin access is checked on the server.
+- **Privacy**: the dashboard asks for the administrator password before any read API loads; the sign-in page shows no password hints. Admin access is checked on the server, and a `401` clears the browser session and returns to sign-in.
 
 ## Architecture
 
@@ -83,9 +83,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the high-level and low-leve
 
 ```mermaid
 flowchart LR
-    B[Browser] -->|same-origin /api/playground| N[Next.js server route]
-    B -->|read-only dashboard APIs| A[FastAPI management layer]
-    N -->|demo virtual key stays server-side| A
+    B[Browser] -->|admin JWT + same-origin /api/playground| N[Next.js server route]
+    B -->|admin JWT on dashboard APIs| A[FastAPI management layer]
+    N -->|verify session, then demo key stays server-side| A
     A -->|1. hash key, resolve team| P[(PostgreSQL)]
     A -->|2. Lua token bucket| R[(Redis)]
     A -->|3. budget + daily quota| P
@@ -102,10 +102,10 @@ flowchart LR
 1. `Authorization: Bearer sk-mg-…` is SHA-256 hashed and looked up. Unknown or revoked keys fail with `401 invalid_api_key`.
 2. The team's model allow-list is checked (`403 model_not_allowed`).
 3. A Redis Lua script consumes one token from the team bucket (`429 rate_limit_exceeded`, with `Retry-After`).
-4. Monthly budget and daily request/token quotas are checked before the provider call (`402`/`429`).
+4. Monthly budget and daily request/token quotas are checked against durable `usage_counters` rows under a row lock (`402`/`429`). An admitted request reserves one daily request slot and an estimated maximum cost; rejected requests reserve nothing.
 5. LiteLLM is called with the alias. It owns retries/fallbacks and returns `x-litellm-*` metadata.
-6. Usage, latency, estimated cost, fallback path and a normalized error category are persisted. **Prompt and completion text are never stored.**
-7. The API returns request/trace IDs, routing metadata and `X-RateLimit-*` headers. Rejections are logged too.
+6. The reservation is settled to actual cost and tokens. A stream that fails or is cancelled is charged from its partial usage estimate and logged by a tracked background task, so cancellation cannot drop the log or cost. **Prompt and completion text are never stored.**
+7. Usage, latency, estimated cost, fallback path and a normalized error category are persisted. Rejections are logged too, but they do not consume daily quota. The API returns request/trace IDs, routing metadata and `X-RateLimit-*` headers.
 
 ## Demo mode vs live mode
 
@@ -125,10 +125,13 @@ Requirements: Docker Compose. Nothing else is needed for demo mode.
 git clone <your-fork-url> modelgate && cd modelgate
 cp .env.example .env
 
-# Demo mode needs no provider key. For real Gemini traffic:
-#   set GEMINI_API_KEY in .env, then GATEWAY_MODE=auto (default).
-# Before any public deployment, change:
-#   ADMIN_PASSWORD, ADMIN_JWT_SECRET, LITELLM_MASTER_KEY, DEMO_TEAM_KEY
+# Generate unique secrets and replace the placeholders in .env:
+#   POSTGRES_PASSWORD, ADMIN_PASSWORD, ADMIN_JWT_SECRET,
+#   LITELLM_MASTER_KEY, DEMO_TEAM_KEY, MODELGATE_DEMO_KEY (same as DEMO_TEAM_KEY)
+# Example: openssl rand -hex 32
+# Keep DATABASE_URL's password equal to POSTGRES_PASSWORD.
+# Demo mode needs no provider key. For real Gemini traffic, set GEMINI_API_KEY.
+# Startup fails on empty, placeholder or previously public secrets.
 
 docker compose up -d --build
 docker compose ps
@@ -142,7 +145,7 @@ docker compose ps
 | <http://localhost:9090> | Prometheus |
 | <http://localhost:16686> | Jaeger |
 
-The stack seeds a `Demo Sandbox` team and a demo key. The raw demo key is available to the Next.js **server route only** (`MODELGATE_DEMO_KEY`); it is never shipped to browser JavaScript. The dashboard's admin password is `ADMIN_PASSWORD` from your `.env` — it is not returned by any API.
+The stack seeds a `Demo Sandbox` team and a demo key. The raw demo key is available to the Next.js **server route only** (`MODELGATE_DEMO_KEY`); it is never shipped to browser JavaScript. On startup, any older `Public demo key` that does not match the configured key is revoked. The dashboard's admin password is `ADMIN_PASSWORD` from your `.env` — it is not returned by any API. If you change `DEMO_TEAM_KEY` later, update `MODELGATE_DEMO_KEY` (and the Vercel value in deployment) to the same value.
 
 Wait for `GET /health/ready` to return `{"status":"ready"}` before using the playground.
 
@@ -156,7 +159,7 @@ Two checked-in scripts replace the earlier ad-hoc verification:
 # Against a deployed API:
 API_URL=https://your-api.example.com ./scripts/demo.py
 
-# 2. Run the headless-Chrome UI smoke test (43 checks; writes UI screenshots).
+# 2. Run the headless-Chrome UI smoke test (46 checks; signs in and writes UI screenshots).
 ./scripts/ui-smoke.mjs
 # Against the deployed dashboard:
 BASE_URL=https://modelgate-zeta.vercel.app ./scripts/ui-smoke.mjs
@@ -165,15 +168,16 @@ BASE_URL=https://modelgate-zeta.vercel.app ./scripts/ui-smoke.mjs
 ./scripts/capture-screenshots.mjs
 ```
 
-`demo.py` uses only the Python standard library, reads `DEMO_TEAM_KEY` and `ADMIN_PASSWORD` from `.env`, and never prints a secret. `capture-screenshots.mjs` and `ui-smoke.mjs` need Node 22+ and a local Chrome/Chromium; set `BASE_URL`, `API_URL`, `ADMIN_PASSWORD`, `CHROME_PATH` or `OUT_DIR` to override the defaults. Without `ADMIN_PASSWORD` the screenshot script skips the admin-unlocked Teams capture. The smoke test checks every page, desktop and mobile overflow, dropdown mouse/keyboard behaviour, the Clear filters action, modal focus, Reset flow, console errors and writes focused UI screenshots.
+`demo.py` uses only the Python standard library, reads `DEMO_TEAM_KEY` and `ADMIN_PASSWORD` from `.env`, and never prints a secret. `capture-screenshots.mjs` and `ui-smoke.mjs` need Node 22+ and a local Chrome/Chromium; set `BASE_URL`, `API_URL`, `ADMIN_PASSWORD`, `CHROME_PATH` or `OUT_DIR` to override the defaults. Both scripts now require `ADMIN_PASSWORD` because the dashboard asks for sign-in first. The smoke test checks the sign-in gate, unauthenticated playground rejection, sign-in, every page, desktop and mobile overflow, custom 404, Overview failure/retry, dropdown mouse/keyboard behaviour, Clear filters, modal focus, Reset flow, console errors and writes focused UI screenshots.
 
 ## Demo walkthrough
 
+0. Open the dashboard and sign in with `ADMIN_PASSWORD` from `.env`. Without a session only the sign-in screen is shown.
 1. Open **Overview**. In demo mode the banner says no Gemini request is made. The lifecycle card shows the auth → Redis → budget → LiteLLM → demo hop.
 2. Open **Playground** and send the sample prompt. You get a labelled demo completion, token counts, latency, a request ID, a trace ID and a routing timeline. Open `raw JSON` to see the exact gateway envelope.
 3. Click **Fallback demo**. The alias `modelgate-sim-fail` targets a deliberately invalid Gemini deployment; the response reports `modelgate-sim-fail → modelgate-fast`. In demo mode that hop is simulated and labelled; in live mode LiteLLM performs it for real.
 4. Open **Gateway logs**. Rows contain metadata only. Click one to see request ID, trace ID, requested vs served model, fallback path, tokens, latency and cost source. Prompt text is absent by design.
-5. Sign in on **Teams & keys** with your `ADMIN_PASSWORD`, create a team, issue a key and copy it once. Use it with curl:
+5. On **Teams & keys**, create a team, issue a key and copy it once. Use it with curl:
 
 ```bash
 curl -s http://localhost:8000/v1/chat/completions \
@@ -186,7 +190,7 @@ curl -s http://localhost:8000/v1/chat/completions \
 ```
 
 6. Push the demo team past its RPM/burst bucket to see a real `429`; the rejection appears in logs and metrics with `error_category=rate_limit`.
-7. Open **Usage** for traffic, tokens, latency, estimated cost and normalized errors. Dashboard APIs are read-only unless you hold a short-lived admin JWT.
+7. Open **Usage** for traffic, tokens, latency, estimated cost and normalized errors. All dashboard read APIs require the short-lived admin JWT; the browser attaches it automatically after sign-in.
 8. Open Jaeger and search the `X-Trace-Id` returned by any request; open Grafana for the provisioned request/latency/token/fallback panels.
 
 ## API surface
@@ -195,18 +199,19 @@ curl -s http://localhost:8000/v1/chat/completions \
 | --- | --- | --- | --- |
 | POST | `/v1/chat/completions` | Gateway key | OpenAI-compatible chat, streaming and non-streaming |
 | GET | `/v1/models` | Gateway key | Aliases visible to the caller's team |
-| GET | `/api/overview` | Public | 24h summary, per-alias routing health, recent requests |
-| GET | `/api/analytics/timeseries?range=1h\|24h\|7d\|30d` | Public | Request, token, latency, cost series |
-| GET | `/api/analytics/breakdown?range=…` | Public | By team, model, provider, error category |
-| GET | `/api/logs?range=…&team_id=…&model=…&status=…&fallback=…` | Public | Paginated metadata logs |
-| GET | `/api/teams` | Public | Teams, budgets, key prefixes (never raw keys) |
-| GET | `/api/models` | Public | Alias registry, fallbacks, retry policy, routing status |
+| GET | `/api/overview` | Admin JWT | 24h summary, per-alias routing health, recent requests |
+| GET | `/api/analytics/timeseries?range=1h\|24h\|7d\|30d` | Admin JWT | Request, token, latency, cost series |
+| GET | `/api/analytics/breakdown?range=…` | Admin JWT | By team, model, provider, error category |
+| GET | `/api/logs?range=…&team_id=…&model=…&status=…&fallback=…` | Admin JWT | Paginated metadata logs |
+| GET | `/api/teams` | Admin JWT | Teams, budgets, key prefixes (never raw keys) |
+| GET | `/api/models` | Admin JWT | Alias registry, fallbacks, retry policy, routing status |
 | GET | `/api/settings`, `/api/health`, `/health`, `/health/ready`, `/api/meta` | Public | Configuration, health, readiness |
-| POST | `/api/admin/login` | Password | Short-lived admin JWT (throttled in Redis) |
+| POST | `/api/admin/login` | Password | Short-lived admin JWT (atomic global + per-IP Redis throttle) |
 | POST | `/api/teams`, PATCH `/api/teams/{id}` | Admin JWT | Create/update teams, budgets, limits |
 | POST | `/api/teams/{id}/keys`, POST `/api/keys/{id}/revoke` | Admin JWT | Issue (shown once) or revoke a virtual key |
 | GET | `/api/audit`, POST `/api/admin/prune-logs` | Admin JWT | Audit trail and retention pruning |
 | GET | `/metrics` | Local scrape | Prometheus exposition |
+| POST | Next.js `/api/playground` | Admin JWT | Verifies the session, enforces 10 requests/min per visitor, forwards the server-held demo key |
 
 ### Response metadata
 
@@ -257,15 +262,18 @@ Deployments are environment-driven (`GEMINI_PRIMARY_DEPLOYMENT`, `GEMINI_FALLBAC
 - Raw keys look like `sk-mg-<random>` and are returned **once**. Only a prefix and SHA-256 hash are stored.
 - Each team has: monthly USD budget, RPM limit, burst capacity, optional daily request/token caps, optional max output tokens and an optional model allow-list.
 - The Redis bucket is atomic across API replicas and returns `X-RateLimit-Limit/Remaining` plus `Retry-After` on rejection.
-- Budget/quota checks run before the provider call; a blocked request never spends provider money.
-- Admin mutations require a password-derived JWT (constant-time comparison, Redis-backed login throttling) and are recorded in an audit table.
-- Admin sessions live in `sessionStorage`, expire server-side and should only be used over TLS.
+- Budget and quota counters live in `usage_counters`, separate from pruneable `request_logs`. Deleting old logs never resets monthly spend.
+- Before a provider call the gateway locks the counter rows, checks limits and reserves one admitted request plus an estimated maximum cost. Concurrent requests cannot all pass one stale budget snapshot. Actual cost and tokens are settled afterwards; provider rejections refund the unused reservation.
+- Rejected requests (rate limit, budget or daily cap) do not consume the daily request quota. A failed or cancelled stream still records its partial token estimate and cost.
+- Read and write dashboard APIs require an admin JWT. Admin mutations are recorded in an audit table. Login throttling uses atomic Lua counters for both the IP and a global bucket, so rotating `X-Forwarded-For` or `CF-Connecting-IP` cannot bypass the limit.
+- Admin sessions live in `sessionStorage`, expire server-side and should only be used over TLS. The playground route verifies the admin session at the Next.js layer and adds a 10-requests/minute per-visitor limit.
+- Startup fails on empty, placeholder or previously public secrets (including the old demo key, admin password, JWT secret and LiteLLM key).
 
 ## Data and privacy
 
 Stored per request: request/trace ID, team/key IDs, requested and served model, provider, token counts, latency, estimated cost and source, status, normalized error category, fallback path, stream flag, mode and client label.
 
-Never stored: prompt text, completion text, raw headers, gateway keys, provider credentials, admin password or JWT secret. Logs are pruned on a retention loop (`LOG_RETENTION_DAYS`, default 30).
+Never stored: prompt text, completion text, raw headers, gateway keys, provider credentials, admin password or JWT secret. Logs are pruned on a retention loop (`LOG_RETENTION_DAYS`, default 30). Budget and quota counters are kept separately so pruning never resets spend or daily caps.
 
 ## Observability
 
@@ -286,41 +294,44 @@ Copy `.env.example` to `.env`. Key variables:
 | `DATABASE_URL` | Postgres | SQLite supported for tests/local. `postgres://` and `postgresql://` are normalized to asyncpg automatically. |
 | `REDIS_URL` | `redis://localhost:6379/0` | Use `rediss://` for managed Redis with TLS. |
 | `PORT` | `8000` | Injected by Railway and other hosts; Docker Compose leaves it unset. |
-| `LITELLM_BASE_URL`, `LITELLM_MASTER_KEY` | local proxy | ModelGate never calls Gemini directly. |
-| `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET` | dev defaults | Change before exposing the dashboard. |
-| `DEMO_TEAM_KEY`, `DEMO_*` | local demo tenant | Demo key is server-side only. |
+| `LITELLM_BASE_URL`, `LITELLM_MASTER_KEY` | required secret | ModelGate never calls Gemini directly. |
+| `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET` | required secrets | No default. Generate unique values; startup fails on placeholders or old public values. |
+| `POSTGRES_PASSWORD` | required secret | Used by Compose for PostgreSQL and the API URL. |
+| `DEMO_TEAM_KEY`, `DEMO_*` | required secret | Demo key is server-side only; `MODELGATE_DEMO_KEY` must match it. |
 | `LOG_RETENTION_DAYS` | `30` | Metadata pruning window. |
 | `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Browser-facing backend URL. |
 | `MODELGATE_API_URL`, `MODELGATE_DEMO_KEY` | compose-internal | Used only by the Next.js server route. |
 
-Secrets belong in `.env` locally and in your platform's secret manager in deployment. `.env` is git-ignored. `GEMINI_API_KEY` is read from the root `.env` by Docker Compose and passed only to the `api` and `litellm` services; after adding or rotating it, run `docker compose up -d api litellm` — a plain restart does not reload environment variables. Never put it in a `NEXT_PUBLIC_*` variable, which is compiled into browser JavaScript.
+Secrets belong in `.env` locally and in your platform's secret manager in deployment. `.env` is git-ignored. There are no working secret defaults in source or Compose: placeholders, empty values and published defaults are rejected at API startup. Rotate a leaked key by changing `DEMO_TEAM_KEY` (and `MODELGATE_DEMO_KEY`), then restart the API; seeding revokes the old public demo key. `GEMINI_API_KEY` is read from the root `.env` by Docker Compose and passed only to the `api` and `litellm` services; after adding or rotating it, run `docker compose up -d api litellm` — a plain restart does not reload environment variables. Never put it in a `NEXT_PUBLIC_*` variable, which is compiled into browser JavaScript.
 
 ## Tests and verification
 
-This repository ships a GitHub Actions workflow (`.github/workflows/ci.yml`) that runs the backend tests, ruff, frontend typecheck/build and an API container build. It has also been verified locally. See [docs/TESTING.md](docs/TESTING.md) for the test matrix, manual checklist and screenshot evidence.
+This repository ships a GitHub Actions workflow (`.github/workflows/ci.yml`) that runs the backend tests with a real Redis service, ruff, frontend Node tests, typecheck/build, a Docker stack browser smoke run and an API container build. It has also been verified locally. See [docs/TESTING.md](docs/TESTING.md) for the test matrix, manual checklist and screenshot evidence.
 
 ```bash
 cd backend
 .venv/bin/pytest -q
-# 37 passed, 2 skipped
+# 53 passed, 2 skipped
 
 .venv/bin/ruff check app tests
 .venv/bin/ruff format --check app tests
-# All checks passed! / 30 files already formatted
+# All checks passed! / 31 files already formatted
 
 cd ../frontend
+npm test
+# 4 passing tests
 npm run typecheck
 npm run build
 # compiled successfully; type check passed
 
 cd ..
 ./scripts/ui-smoke.mjs
-# 43/43 UI checks passed (also 43/43 against the Vercel URL)
+# 46/46 UI checks passed (also 46/46 against the Vercel URL)
 ```
 
-The two skips are opt-in: live Gemini (`RUN_LIVE_GEMINI_TESTS=1` with a real key) and a real-Redis integration test (`pytest -m integration` with `REDIS_URL`). Backend tests use SQLite and `fakeredis`; gateway, auth, budgets, admin JWT, fallback normalization, cost sources, 429 `Retry-After`, streaming usage, public payload contracts and analytics are covered by the 37 passing tests.
+The two skips are the opt-in live Gemini tests (`RUN_LIVE_GEMINI_TESTS=1` with a real key). Real Redis integration tests run locally and in CI; the default suite also uses SQLite and `fakeredis`. Gateway, auth, durable budgets, concurrent reservations, rejected-request quotas, partial-stream charging, admin JWT, login throttling, startup secret validation, fallback normalization, cost sources, 429 `Retry-After`, streaming usage, public payload contracts and analytics are covered by the 53 passing tests. Frontend Node tests cover admin session storage, token attachment and `401` sign-out.
 
-The Docker stack was also exercised manually: `/health/ready` returned `ready`, invalid keys returned `401`, disallowed aliases `403`, burst traffic `429`, traces appeared in Jaeger, Prometheus scraped both `modelgate-api` and `litellm`, and the Grafana dashboard rendered live panels. Live Gemini calls were verified on 2026-12-16 with a real key: `modelgate-fast` returned `mode=live`, `provider=google`, served `gemini/gemini-2.5-flash` with provider cost, and a simulated outage fell back to `modelgate-fast`. `modelgate-fallback` streamed real SSE output from `gemini-3.5-flash`. The redeployed Vercel dashboard returned `200` for all seven pages, a custom `404` page, `43/43` UI smoke checks, and `mode=live` / `served_model=gemini/gemini-2.5-flash` from `/api/playground`. Backend hardening is covered too: audit rows keep team/key target IDs, null updates to required team fields return `422`, duplicate slugs map to `409`, and the active-request gauge is released on every rejection or error path.
+The Docker stack was also exercised manually: `/health/ready` returned `ready`, unauthenticated dashboard read APIs returned `401`, the old public demo key returned `401`, invalid keys returned `401`, disallowed aliases returned `403`, burst traffic returned `429`, traces appeared in Jaeger, Prometheus scraped both `modelgate-api` and `litellm`, and the Grafana dashboard rendered live panels. Live Gemini calls were verified on 2026-12-16 with a real key: `modelgate-fast` returned `mode=live`, `provider=google`, served `gemini/gemini-2.5-flash` with provider cost, and a simulated outage fell back to `modelgate-fast`. `modelgate-fallback` streamed real SSE output from `gemini-3.5-flash`. The redeployed Vercel dashboard returned `200` for all seven pages, a custom `404` page, `46/46` UI smoke checks (including sign-in), and live `/api/playground` responses after sign-in. Backend hardening is covered too: audit rows keep team/key target IDs, null updates to required team fields return `422`, duplicate slugs map to `409`, and the active-request gauge is owned by middleware that releases it on every exit path.
 
 ## Deployment
 
@@ -349,8 +360,8 @@ available. No public URL is claimed until both halves are actually reachable.
 - Exact token accounting depends on provider usage; demo mode uses a local estimator so token counts are approximate there.
 - Analytics aggregate in Python over bounded log windows; high-volume deployments should push aggregation into SQL or a warehouse.
 - The public deployment path requires a paid/persistent backend host. Vercel alone cannot run LiteLLM, Redis or PostgreSQL; a frontend-only deployment will show connection errors by design.
-- Browser behaviour is covered by a checked-in headless-Chrome smoke script (rendering, overflow, dropdown mouse/keyboard use, modal focus, mobile navigation, console errors). There is no full Playwright suite, visual regression baseline, load test or chaos test in CI.
-- CI runs unit/integration tests, builds both halves and syntax-checks the demo, screenshot and UI smoke scripts; it does not call a real Gemini key, run a real Redis instance or launch a browser.
+- Browser behaviour is covered by a checked-in headless-Chrome smoke script (sign-in gate, rendering, overflow, dropdown mouse/keyboard use, modal focus, mobile navigation, console errors) and four Node tests for the API client. There is no full Playwright suite, visual regression baseline, load test or chaos test in CI.
+- CI runs backend tests with a real Redis service, frontend Node tests, typecheck/build, and a Docker-stack browser smoke run; it does not call a real Gemini key. Live provider tests remain opt-in.
 - Screenshots are captured from the local live-mode Docker stack because the public dashboard's API is a tunnel; production is verified with the UI smoke test and live playground request instead.
 - The dashboard has a single dark theme; there is no light theme or translation layer.
 
@@ -359,7 +370,7 @@ available. No public URL is claimed until both halves are actually reachable.
 ```
 backend/
   app/            FastAPI app, gateway, admin, analytics, limits, observability
-  tests/          pytest suite (SQLite + fakeredis, env-gated live tests)
+  tests/          pytest suite (SQLite + fakeredis + real Redis integration, env-gated live tests)
   Dockerfile      honors $PORT for managed hosts
   railway.json    Railway build + healthcheck configuration
 frontend/
@@ -368,6 +379,7 @@ frontend/
   app/error.tsx, app/not-found.tsx  friendly error and 404 states
   components/     shell, select, charts, tables, admin gate, banners, UI primitives
   lib/            typed API client, formatters, polling hook
+  tests/          Node test runner checks for admin session and 401 handling
 infra/
   litellm/        proxy config, aliases, fallbacks, retry policy, Railway Dockerfile
   prometheus/     scrape config
@@ -376,7 +388,7 @@ infra/
 scripts/
   demo.py                  normal request, fallback, 429, 402 and metrics
   capture-screenshots.mjs  headless-Chrome screenshot regeneration
-  ui-smoke.mjs             43 headless-Chrome UI checks and focused UI screenshots
+  ui-smoke.mjs             46 headless-Chrome UI checks (sign-in + pages) and focused UI screenshots
 .github/workflows/ci.yml   backend, frontend and container CI
 docker-compose.yml
 .env.example

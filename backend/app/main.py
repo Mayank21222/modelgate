@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from opentelemetry.trace import Status, StatusCode
 from sqlalchemy import delete
 
-from .budgets import retention_cutoff
+from .budgets import backfill_usage_counters, retention_cutoff
 from .config import Settings, get_cached_settings
 from .db import create_engine_and_sessionmaker, init_db
 from .gateway_helpers import error_response, new_request_id
@@ -20,12 +20,52 @@ from .litellm_client import GatewayError, LiteLLMClient
 from .logging_config import configure_logging, request_id_ctx, trace_id_ctx
 from .model_registry import build_model_registry
 from .models import RequestLog
-from .observability import current_trace_id, get_tracer, metrics_payload, setup_tracing
+from .observability import (
+    current_trace_id,
+    gateway_active_requests,
+    get_tracer,
+    metrics_payload,
+    setup_tracing,
+)
 from .rate_limit import TokenBucketLimiter, create_redis
 from .routers import admin, gateway, public
 from .seed import seed_data
 
 logger = logging.getLogger(__name__)
+
+
+class GatewayActiveRequestsMiddleware:
+    """Track in-flight gateway requests on every exit path, including streams."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("path") != "/v1/chat/completions":
+            await self.app(scope, receive, send)
+            return
+        gateway_active_requests.inc()
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if not released:
+                released = True
+                gateway_active_requests.dec()
+
+        async def wrapped_send(message):
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                try:
+                    await send(message)
+                finally:
+                    release()
+            else:
+                await send(message)
+
+        try:
+            await self.app(scope, receive, wrapped_send)
+        finally:
+            release()
 
 
 async def _retention_loop(app: FastAPI) -> None:
@@ -68,6 +108,7 @@ def create_app(
         engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url)
         await init_db(engine)
         await seed_data(sessionmaker, settings, registry)
+        await backfill_usage_counters(sessionmaker)
 
         redis = redis_client
         if redis is None:
@@ -92,6 +133,7 @@ def create_app(
         app.state.redis = redis
         app.state.limiter = limiter
         app.state.litellm = litellm
+        app.state.background_tasks = set()
         app.state._owns_redis = redis_client is None
         app.state._owns_litellm = litellm_client is None
 
@@ -112,6 +154,8 @@ def create_app(
                 await task
             except asyncio.CancelledError:
                 pass
+            if app.state.background_tasks:
+                await asyncio.gather(*list(app.state.background_tasks), return_exceptions=True)
             if app.state._owns_litellm:
                 await app.state.litellm.close()
             if app.state._owns_redis:
@@ -136,6 +180,7 @@ def create_app(
     app.state.redis = redis_client
     app.state.litellm = litellm_client
 
+    app.add_middleware(GatewayActiveRequestsMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..budgets import evaluate_quotas
+from ..budgets import Reservation, reserve_quota, settle_reservation
 from ..config import Settings
 from ..deps import (
     AuthContext,
@@ -38,12 +38,66 @@ from ..gateway_helpers import (
 from ..litellm_client import GatewayError, LiteLLMClient, parse_upstream_meta
 from ..model_registry import ModelSpec
 from ..models import Team, utcnow
-from ..observability import gateway_active_requests, gateway_rejections_total
+from ..observability import gateway_rejections_total
 from ..rate_limit import TokenBucketLimiter
 from ..schemas import ChatCompletionRequest
 
 router = APIRouter(tags=["gateway"])
 logger = logging.getLogger(__name__)
+
+
+def _estimated_input_tokens(payload: ChatCompletionRequest) -> int:
+    return estimate_tokens(" ".join(message.content for message in payload.messages))
+
+
+def _reserve_cost_usd(
+    spec: ModelSpec,
+    payload: ChatCompletionRequest,
+    team: Team,
+    mode: str,
+) -> float:
+    """Conservative pre-call reservation based on the configured local prices."""
+    if mode == "demo":
+        return 0.0
+    input_tokens = _estimated_input_tokens(payload)
+    max_output = payload.max_tokens or team.max_output_tokens or 1024
+    max_output = min(max(1, int(max_output)), 8192)
+    estimate = spec.estimate_cost(input_tokens, max_output)
+    return round(float(estimate or 0.0), 6)
+
+
+async def _settle(
+    app,
+    team_id: str,
+    reservation: Reservation | None,
+    *,
+    actual_cost_usd: float = 0.0,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+) -> None:
+    if reservation is None:
+        return
+    try:
+        async with app.state.sessionmaker() as settle_session:
+            await settle_reservation(
+                settle_session,
+                team_id,
+                reservation,
+                actual_cost_usd=actual_cost_usd,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+            )
+    except Exception:
+        logger.exception("Failed to settle budget reservation")
+
+
+def _track_background_task(request: Request, coro):
+    task = asyncio.create_task(coro)
+    tasks = getattr(request.app.state, "background_tasks", None)
+    if tasks is not None:
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+    return task
 
 
 def _rate_headers(result) -> dict[str, str]:
@@ -67,7 +121,6 @@ async def _reject(
     stream: bool = False,
 ) -> JSONResponse:
     request_id = request.state.request_id
-    gateway_active_requests.dec()
     gateway_rejections_total.labels(reason=error.category).inc()
     await persist_log(
         session,
@@ -160,7 +213,6 @@ async def chat_completions(
     team = auth.team
     start = time.perf_counter()
     client_label = (request.headers.get("x-modelgate-client") or "api")[:40]
-    gateway_active_requests.inc()
 
     spec = registry.get(payload.model)
     if spec is None:
@@ -234,11 +286,8 @@ async def chat_completions(
         )
 
     # --- Budget and daily quotas ------------------------------------------
-    try:
-        decision = await evaluate_quotas(session, team, utcnow())
-    except Exception:
-        gateway_active_requests.dec()
-        raise
+    reserve_cost = _reserve_cost_usd(spec, payload, team, mode)
+    decision = await reserve_quota(session, team, utcnow(), reserve_cost_usd=reserve_cost)
     if not decision.allowed:
         status = 402 if decision.reason == "budget_exceeded" else 429
         return await _reject(
@@ -257,6 +306,7 @@ async def chat_completions(
             stream=payload.stream,
         )
     budget = decision.snapshot.to_dict() if decision.snapshot else None
+    reservation = decision.reservation
 
     if mode == "demo":
         try:
@@ -275,15 +325,36 @@ async def chat_completions(
                 rate_headers=rate_headers,
                 budget=budget,
                 client=client_label,
+                reservation=reservation,
             )
-        except Exception:
-            gateway_active_requests.dec()
+        except BaseException:
+            await _settle(request.app, team.id, reservation)
             raise
 
     upstream = upstream_payload(payload, team)
     try:
         if payload.stream:
             response = await litellm.open_stream(upstream, request_id)
+        else:
+            data, upstream_headers = await litellm.chat_completion(upstream, request_id)
+    except GatewayError as error:
+        await _settle(request.app, team.id, reservation)
+        return await _reject(
+            session=session,
+            request=request,
+            auth=auth,
+            spec=spec,
+            error=error,
+            mode=mode,
+            headers=rate_headers,
+            stream=payload.stream,
+        )
+    except BaseException:
+        await _settle(request.app, team.id, reservation)
+        raise
+
+    if payload.stream:
+        try:
             return await _live_stream(
                 response=response,
                 payload=payload,
@@ -298,22 +369,12 @@ async def chat_completions(
                 rate_headers=rate_headers,
                 budget=budget,
                 client=client_label,
+                reservation=reservation,
+                input_tokens_estimate=_estimated_input_tokens(payload),
             )
-        data, upstream_headers = await litellm.chat_completion(upstream, request_id)
-    except GatewayError as error:
-        return await _reject(
-            session=session,
-            request=request,
-            auth=auth,
-            spec=spec,
-            error=error,
-            mode=mode,
-            headers=rate_headers,
-            stream=payload.stream,
-        )
-    except Exception:
-        gateway_active_requests.dec()
-        raise
+        except BaseException:
+            await _settle(request.app, team.id, reservation)
+            raise
 
     meta = parse_upstream_meta(upstream_headers, payload.model, spec.deployment)
     usage = data.get("usage") or {}
@@ -366,6 +427,14 @@ async def chat_completions(
         ),
         "budget": budget,
     }
+    await _settle(
+        request.app,
+        team.id,
+        reservation,
+        actual_cost_usd=cost,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
     await persist_log(
         session,
         request_id=request_id,
@@ -391,7 +460,6 @@ async def chat_completions(
         mode=mode,
         client=client_label,
     )
-    gateway_active_requests.dec()
 
     headers = {
         **meta_headers(
@@ -430,6 +498,7 @@ async def _demo_completion(
     rate_headers: dict[str, str],
     budget: dict | None,
     client: str,
+    reservation: Reservation | None = None,
 ):
     team = auth.team
     fallback_used = spec.is_simulation
@@ -483,6 +552,7 @@ async def _demo_completion(
         created = int(time.time())
 
         async def stream():
+            completed = False
             try:
                 yield _sse(
                     {
@@ -526,34 +596,58 @@ async def _demo_completion(
                     }
                 )
                 yield b"data: [DONE]\n\n"
+                completed = True
             finally:
-                async with request.app.state.sessionmaker() as log_session:
-                    await persist_log(
-                        log_session,
-                        request_id=request_id,
-                        trace_id=trace_id,
-                        team_id=team.id,
-                        api_key_id=auth.api_key.id,
-                        requested_model=spec.alias,
-                        served_model=served_spec.deployment,
-                        provider="demo",
-                        input_tokens=input_tokens,
-                        output_tokens=output_tokens,
-                        latency_ms=max(1, int((time.perf_counter() - start) * 1000)),
-                        cost_usd=0.0,
-                        cost_source="demo",
-                        status="success",
-                        http_status=200,
-                        error_category=None,
-                        error_message=None,
-                        fallback_used=fallback_used,
-                        fallback_from=spec.alias if fallback_used else None,
-                        fallback_to=fallback_to,
-                        stream=True,
-                        mode="demo",
-                        client=client,
-                    )
-                gateway_active_requests.dec()
+
+                async def finalize():
+                    try:
+                        await _settle(
+                            request.app,
+                            team.id,
+                            reservation,
+                            actual_cost_usd=0.0,
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                        )
+                        async with request.app.state.sessionmaker() as log_session:
+                            await persist_log(
+                                log_session,
+                                request_id=request_id,
+                                trace_id=trace_id,
+                                team_id=team.id,
+                                api_key_id=auth.api_key.id,
+                                requested_model=spec.alias,
+                                served_model=served_spec.deployment,
+                                provider="demo",
+                                input_tokens=input_tokens,
+                                output_tokens=output_tokens,
+                                latency_ms=max(1, int((time.perf_counter() - start) * 1000)),
+                                cost_usd=0.0,
+                                cost_source="demo",
+                                status="success" if completed else "error",
+                                http_status=200 if completed else 499,
+                                error_category=None if completed else "client_disconnected",
+                                error_message=None
+                                if completed
+                                else "Client disconnected before the demo stream completed.",
+                                fallback_used=fallback_used,
+                                fallback_from=spec.alias if fallback_used else None,
+                                fallback_to=fallback_to,
+                                stream=True,
+                                mode="demo",
+                                client=client,
+                            )
+                    except Exception:
+                        logger.exception(
+                            "Failed to persist demo stream result",
+                            extra={"request_id": request_id},
+                        )
+
+                task = _track_background_task(request, finalize())
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    raise
 
         return StreamingResponse(
             stream(),
@@ -585,6 +679,14 @@ async def _demo_completion(
         "system_fingerprint": "modelgate-demo",
         "modelgate": meta,
     }
+    await _settle(
+        request.app,
+        team.id,
+        reservation,
+        actual_cost_usd=0.0,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
     await persist_log(
         session=session,
         request_id=request_id,
@@ -610,7 +712,6 @@ async def _demo_completion(
         mode="demo",
         client=client,
     )
-    gateway_active_requests.dec()
     return JSONResponse(content=data, headers=headings)
 
 
@@ -629,6 +730,8 @@ async def _live_stream(
     rate_headers: dict[str, str],
     budget: dict | None,
     client: str,
+    reservation: Reservation | None = None,
+    input_tokens_estimate: int = 0,
 ):
     meta = parse_upstream_meta(response.headers, payload.model, spec.deployment)
     provider = provider_label(meta.provider) or "google"
@@ -654,6 +757,7 @@ async def _live_stream(
     async def relay():
         usage = {"prompt_tokens": 0, "completion_tokens": 0}
         buffer = b""
+        streamed_parts: list[str] = []
         completed = False
         error_category: str | None = None
         error_message: str | None = None
@@ -668,8 +772,14 @@ async def _live_stream(
                             parsed = json.loads(stripped[6:])
                         except (ValueError, UnicodeDecodeError):
                             continue
-                        if isinstance(parsed, dict) and parsed.get("usage"):
-                            usage = parsed["usage"]
+                        if isinstance(parsed, dict):
+                            if parsed.get("usage"):
+                                usage = parsed["usage"]
+                            choices = parsed.get("choices") or []
+                            if choices and isinstance(choices[0], dict):
+                                delta = choices[0].get("delta") or {}
+                                if isinstance(delta, dict) and delta.get("content"):
+                                    streamed_parts.append(str(delta["content"]))
                 yield chunk
             completed = True
         except asyncio.CancelledError:
@@ -689,43 +799,70 @@ async def _live_stream(
             yield f"data: {json.dumps(payload_error)}\n\n".encode()
             yield b"data: [DONE]\n\n"
         finally:
-            await response.aclose()
+            try:
+                await response.aclose()
+            except BaseException:  # closing must not skip settlement or logging
+                pass
             input_tokens = int(usage.get("prompt_tokens") or 0)
             output_tokens = int(usage.get("completion_tokens") or 0)
+            if input_tokens == 0:
+                input_tokens = max(1, int(input_tokens_estimate or 0))
+            if output_tokens == 0 and streamed_parts:
+                output_tokens = estimate_tokens("".join(streamed_parts))
             cost, cost_source = resolve_cost(spec, meta, input_tokens, output_tokens)
             latency = max(1, int((time.perf_counter() - start) * 1000))
             status = "success" if completed else "error"
-            async with request.app.state.sessionmaker() as log_session:
-                await persist_log(
-                    log_session,
-                    request_id=request_id,
-                    trace_id=trace_id,
-                    team_id=auth.team.id,
-                    api_key_id=auth.api_key.id,
-                    requested_model=spec.alias,
-                    served_model=served_model,
-                    provider=provider,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    latency_ms=latency,
-                    cost_usd=cost,
-                    cost_source=cost_source,
-                    status=status,
-                    http_status=200
-                    if completed
-                    else 499
-                    if error_category == "client_disconnected"
-                    else 502,
-                    error_category=error_category,
-                    error_message=error_message,
-                    fallback_used=meta.fallback_used,
-                    fallback_from=spec.alias if meta.fallback_used else None,
-                    fallback_to=fallback_to,
-                    stream=True,
-                    mode="live",
-                    client=client,
-                )
-            gateway_active_requests.dec()
+            http_status = (
+                200 if completed else 499 if error_category == "client_disconnected" else 502
+            )
+
+            async def finalize():
+                try:
+                    await _settle(
+                        request.app,
+                        auth.team.id,
+                        reservation,
+                        actual_cost_usd=cost,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                    )
+                    async with request.app.state.sessionmaker() as log_session:
+                        await persist_log(
+                            log_session,
+                            request_id=request_id,
+                            trace_id=trace_id,
+                            team_id=auth.team.id,
+                            api_key_id=auth.api_key.id,
+                            requested_model=spec.alias,
+                            served_model=served_model,
+                            provider=provider,
+                            input_tokens=input_tokens,
+                            output_tokens=output_tokens,
+                            latency_ms=latency,
+                            cost_usd=cost,
+                            cost_source=cost_source,
+                            status=status,
+                            http_status=http_status,
+                            error_category=error_category,
+                            error_message=error_message,
+                            fallback_used=meta.fallback_used,
+                            fallback_from=spec.alias if meta.fallback_used else None,
+                            fallback_to=fallback_to,
+                            stream=True,
+                            mode="live",
+                            client=client,
+                        )
+                except Exception:
+                    logger.exception(
+                        "Failed to persist stream result",
+                        extra={"request_id": request_id},
+                    )
+
+            task = _track_background_task(request, finalize())
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                raise
 
     return StreamingResponse(relay(), media_type="text/event-stream", headers=headers)
 

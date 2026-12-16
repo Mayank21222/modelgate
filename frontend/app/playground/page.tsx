@@ -18,7 +18,7 @@ import {
   Zap,
 } from "lucide-react";
 
-import { API_URL, api, errorMessage } from "@/lib/api";
+import { API_URL, api, errorMessage, getAdminToken } from "@/lib/api";
 import type { GatewayMeta, ModelsResponse, PlaygroundResult, PublicSettings } from "@/lib/types";
 import {
   formatCurrency,
@@ -222,7 +222,10 @@ export default function PlaygroundPage() {
     try {
       const response = await fetch("/api/playground", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${getAdminToken() ?? ""}`,
+        },
         body: JSON.stringify({
           model,
           messages: outgoing,

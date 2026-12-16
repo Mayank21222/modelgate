@@ -37,7 +37,7 @@ class Settings(BaseSettings):
 
     # LiteLLM proxy
     litellm_base_url: str = "http://localhost:4000"
-    litellm_master_key: SecretStr = SecretStr("sk-litellm-master-change-me")
+    litellm_master_key: SecretStr = SecretStr("")
     litellm_timeout_seconds: float = 45.0
 
     # Provider
@@ -47,12 +47,12 @@ class Settings(BaseSettings):
     gemini_pro_deployment: str = "gemini/gemini-3.1-pro-preview"
 
     # Admin
-    admin_password: SecretStr = SecretStr("change-me-before-deploying")
-    admin_jwt_secret: SecretStr = SecretStr("change-me-to-a-long-random-string")
+    admin_password: SecretStr = SecretStr("")
+    admin_jwt_secret: SecretStr = SecretStr("")
     admin_token_ttl_minutes: int = 480
 
     # Demo tenant
-    demo_team_key: SecretStr = SecretStr("sk-mg-demo-local-only-7f5c1c")
+    demo_team_key: SecretStr = SecretStr("")
     demo_rpm_limit: int = 10
     demo_burst_limit: int = 5
     demo_daily_requests: int = 200
@@ -130,19 +130,50 @@ class Settings(BaseSettings):
         return self.environment.lower() in {"production", "prod"}
 
     def validate_for_startup(self) -> list[str]:
-        """Return human-readable configuration warnings (never secret values)."""
-        warnings: list[str] = []
+        """Fail on missing, placeholder or previously public secrets.
+
+        Only variable names are reported; secret values never appear in errors.
+        """
+        problems: list[str] = []
         if self.effective_mode == "live" and not self.gemini_configured:
-            raise RuntimeError(
+            problems.append(
                 "GATEWAY_MODE=live requires GEMINI_API_KEY. Set the key or use GATEWAY_MODE=demo."
             )
-        if self.is_production:
-            if self.admin_password.get_secret_value() == "change-me-before-deploying":
-                warnings.append("ADMIN_PASSWORD is still the development default.")
-            if self.admin_jwt_secret.get_secret_value() == "change-me-to-a-long-random-string":
-                warnings.append("ADMIN_JWT_SECRET is still the development default.")
-            if self.litellm_master_key.get_secret_value() == "sk-litellm-master-change-me":
-                warnings.append("LITELLM_MASTER_KEY is still the development default.")
+
+        insecure_values = {
+            "change-me-before-deploying",
+            "change-me-to-a-long-random-string",
+            "sk-litellm-master-change-me",
+            "sk-litellm-master-local",
+            "sk-mg-demo-local-only-7f5c1c",
+            "modelgate-admin",
+            "local-jwt-secret-change-before-deploying-32b",
+        }
+        placeholder_tokens = ("change-me", "local-only", "replace-", "generate-", "example-")
+
+        def check_secret(name: str, raw: str, min_length: int) -> None:
+            value = raw.strip()
+            if not value:
+                problems.append(f"{name} is not set. Generate a unique secret before starting.")
+                return
+            lowered = value.lower()
+            if value in insecure_values or any(token in lowered for token in placeholder_tokens):
+                problems.append(
+                    f"{name} uses a public default or placeholder value. Rotate it before starting."
+                )
+                return
+            if len(value) < min_length:
+                problems.append(f"{name} is too short (minimum {min_length} characters).")
+
+        check_secret("ADMIN_PASSWORD", self.admin_password.get_secret_value(), 12)
+        check_secret("ADMIN_JWT_SECRET", self.admin_jwt_secret.get_secret_value(), 32)
+        check_secret("DEMO_TEAM_KEY", self.demo_team_key.get_secret_value(), 16)
+        check_secret("LITELLM_MASTER_KEY", self.litellm_master_key.get_secret_value(), 12)
+
+        if problems:
+            raise RuntimeError("Unsafe configuration: " + " ".join(problems))
+
+        warnings: list[str] = []
         if not self.database_url.startswith(("postgresql", "sqlite")):
             warnings.append("DATABASE_URL is not PostgreSQL; production should use PostgreSQL.")
         return warnings

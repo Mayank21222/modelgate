@@ -122,6 +122,26 @@ class RequestLog(Base):
     team: Mapped[Team] = relationship(lazy="joined")
 
 
+class UsageCounter(Base):
+    """Durable budget/quota counters kept outside pruneable request logs.
+
+    One row exists per team and window (``month`` or ``day``). The monthly row
+    tracks reserved plus settled spend; the daily row tracks admitted requests
+    and actual tokens. Rows are never removed by log retention.
+    """
+
+    __tablename__ = "usage_counters"
+
+    team_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True
+    )
+    window_type: Mapped[str] = mapped_column(String(8), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime, primary_key=True)
+    spend_usd: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False, default=Decimal("0"))
+    requests: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 
@@ -152,6 +172,7 @@ __all__ = [
     "LoginAttempt",
     "RequestLog",
     "Team",
+    "UsageCounter",
     "new_id",
     "utcnow",
 ]
