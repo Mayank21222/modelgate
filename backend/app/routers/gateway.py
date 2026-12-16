@@ -67,6 +67,7 @@ async def _reject(
     stream: bool = False,
 ) -> JSONResponse:
     request_id = request.state.request_id
+    gateway_active_requests.dec()
     gateway_rejections_total.labels(reason=error.category).inc()
     await persist_log(
         session,
@@ -163,7 +164,6 @@ async def chat_completions(
 
     spec = registry.get(payload.model)
     if spec is None:
-        gateway_active_requests.dec()
         return await _reject(
             session=session,
             request=request,
@@ -176,7 +176,6 @@ async def chat_completions(
             stream=payload.stream,
         )
     if spec.alias not in team_allowed_models(team, registry):
-        gateway_active_requests.dec()
         return await _reject(
             session=session,
             request=request,
@@ -195,7 +194,6 @@ async def chat_completions(
             rpm=team.rpm_limit,
         )
     except RedisError:
-        gateway_active_requests.dec()
         return await _reject(
             session=session,
             request=request,
@@ -215,7 +213,6 @@ async def chat_completions(
         )
     rate_headers = _rate_headers(rate)
     if not rate.allowed:
-        gateway_active_requests.dec()
         return await _reject(
             session=session,
             request=request,
@@ -237,10 +234,13 @@ async def chat_completions(
         )
 
     # --- Budget and daily quotas ------------------------------------------
-    decision = await evaluate_quotas(session, team, utcnow())
+    try:
+        decision = await evaluate_quotas(session, team, utcnow())
+    except Exception:
+        gateway_active_requests.dec()
+        raise
     if not decision.allowed:
         status = 402 if decision.reason == "budget_exceeded" else 429
-        gateway_active_requests.dec()
         return await _reject(
             session=session,
             request=request,
@@ -259,22 +259,26 @@ async def chat_completions(
     budget = decision.snapshot.to_dict() if decision.snapshot else None
 
     if mode == "demo":
-        return await _demo_completion(
-            payload=payload,
-            request=request,
-            session=session,
-            settings=settings,
-            auth=auth,
-            registry=registry,
-            spec=spec,
-            request_id=request_id,
-            trace_id=trace_id,
-            start=start,
-            rate_remaining=rate.remaining,
-            rate_headers=rate_headers,
-            budget=budget,
-            client=client_label,
-        )
+        try:
+            return await _demo_completion(
+                payload=payload,
+                request=request,
+                session=session,
+                settings=settings,
+                auth=auth,
+                registry=registry,
+                spec=spec,
+                request_id=request_id,
+                trace_id=trace_id,
+                start=start,
+                rate_remaining=rate.remaining,
+                rate_headers=rate_headers,
+                budget=budget,
+                client=client_label,
+            )
+        except Exception:
+            gateway_active_requests.dec()
+            raise
 
     upstream = upstream_payload(payload, team)
     try:
@@ -297,7 +301,6 @@ async def chat_completions(
             )
         data, upstream_headers = await litellm.chat_completion(upstream, request_id)
     except GatewayError as error:
-        gateway_active_requests.dec()
         return await _reject(
             session=session,
             request=request,
@@ -308,6 +311,9 @@ async def chat_completions(
             headers=rate_headers,
             stream=payload.stream,
         )
+    except Exception:
+        gateway_active_requests.dec()
+        raise
 
     meta = parse_upstream_meta(upstream_headers, payload.model, spec.deployment)
     usage = data.get("usage") or {}

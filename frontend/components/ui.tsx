@@ -486,6 +486,8 @@ export function Modal({
   width?: string;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const titleId = useId();
   const descriptionId = useId();
 
@@ -495,7 +497,7 @@ export function Modal({
     const focusFrame = window.requestAnimationFrame(() => dialogRef.current?.focus());
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== "Tab" || !dialogRef.current) return;
@@ -525,7 +527,7 @@ export function Modal({
       document.body.style.overflow = previous;
       previousFocus?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
   return (

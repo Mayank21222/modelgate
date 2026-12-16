@@ -72,9 +72,12 @@ async def test_admin_can_create_team_key_and_audit(client, admin_headers, app):
     assert len(stored["keys"][0]["prefix"]) <= 20
 
     async with app.state.sessionmaker() as session:
-        actions = (await session.execute(select(AuditLog.action))).scalars().all()
-    assert "team.create" in actions
-    assert "key.create" in actions
+        audits = list((await session.execute(select(AuditLog))).scalars().all())
+    by_action = {row.action: row for row in audits}
+    assert "team.create" in by_action
+    assert "key.create" in by_action
+    assert by_action["team.create"].target_id == team["id"]
+    assert by_action["key.create"].target_id == payload["id"]
 
     revoke = await client.post(f"/api/keys/{payload['id']}/revoke", headers=admin_headers)
     assert revoke.status_code == 200
@@ -119,6 +122,35 @@ async def test_admin_can_update_team_budget(client, admin_headers, app):
     assert response.status_code == 200
     assert response.json()["budget"]["monthly_budget_usd"] == 99.5
     assert response.json()["limits"]["rpm"] == 120
+
+    async with app.state.sessionmaker() as session:
+        audit = await session.scalar(
+            select(AuditLog).where(AuditLog.action == "team.update", AuditLog.target_id == team.id)
+        )
+    assert audit is not None
+
+
+@pytest.mark.asyncio
+async def test_update_team_rejects_null_required_fields(client, admin_headers, app):
+    async with app.state.sessionmaker() as session:
+        team = await session.scalar(select(Team).where(Team.slug == "engineering"))
+    for field, value in (
+        ("name", None),
+        ("monthly_budget_usd", None),
+        ("rpm_limit", None),
+        ("burst_limit", None),
+        ("active", None),
+    ):
+        response = await client.patch(
+            f"/api/teams/{team.id}", headers=admin_headers, json={field: value}
+        )
+        assert response.status_code == 422, (field, response.text)
+        assert field in response.json()["detail"]
+    async with app.state.sessionmaker() as session:
+        stored = await session.get(Team, team.id)
+    assert stored is not None
+    assert stored.name == team.name
+    assert stored.rpm_limit == team.rpm_limit
 
 
 @pytest.mark.asyncio

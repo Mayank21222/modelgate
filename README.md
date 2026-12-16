@@ -6,13 +6,13 @@ A multi-tenant LLM gateway you can actually inspect: an OpenAI-compatible API, p
 
 The project is a reference implementation, not a hosted product. It runs end to end in Docker with **no Gemini key** by answering in a clearly labelled demo mode, and switches to real Gemini traffic when `GEMINI_API_KEY` is present.
 
-**Status:** the full stack is verified locally. The dashboard is redeployed on Vercel (2026-12-16) and passes a 40-check headless-Chrome UI smoke test against the public URL. The API still needs a permanent host, so the public dashboard is currently bridged to the local Docker stack through a Cloudflare tunnel. Details and exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Source and CI: <https://github.com/Mayank21222/modelgate>.
+**Status:** the full stack is verified locally. The dashboard is redeployed on Vercel (2026-12-16) and passes a 43-check headless-Chrome UI smoke test against the public URL. The API still needs a permanent host, so the public dashboard is currently bridged to the local Docker stack through a Cloudflare tunnel. Details and exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Source and CI: <https://github.com/Mayank21222/modelgate>.
 
 ### Live dashboard
 
 - **Dashboard:** <https://modelgate-zeta.vercel.app> — Next.js on Vercel, project `modelgate`.
 - **API:** no permanent host yet. The deployed dashboard calls the FastAPI service running in this repository's Docker stack through a Cloudflare quick tunnel (`cloudflared tunnel --url http://localhost:8000`). That bridge is a demo, not production: when the tunnel process or the host machine stops, the dashboard shows its explicit *"Dashboard cannot reach the gateway API"* state instead of data.
-- **Proof it is wired end to end:** `API_URL=<tunnel> ./scripts/demo.py` passes against the public API, the Vercel `/api/playground` route returns `mode=live` with `served_model=gemini/gemini-2.5-flash` and `provider=google`, and `BASE_URL=https://modelgate-zeta.vercel.app node scripts/ui-smoke.mjs` passes all 40 browser checks. Screenshots in `docs/screenshots/` are captured from the local Docker stack in live mode.
+- **Proof it is wired end to end:** `API_URL=<tunnel> ./scripts/demo.py` passes against the public API, the Vercel `/api/playground` route returns `mode=live` with `served_model=gemini/gemini-2.5-flash` and `provider=google`, and `BASE_URL=https://modelgate-zeta.vercel.app node scripts/ui-smoke.mjs` passes all 43 browser checks. Screenshots in `docs/screenshots/` are captured from the local Docker stack in live mode.
 
 To make the deployment permanent, host the API + LiteLLM + PostgreSQL + Redis on a container host (Railway, Render, Fly.io, a VM), then set `NEXT_PUBLIC_API_URL` and `MODELGATE_API_URL` to that HTTPS URL, add the dashboard origin to `CORS_ORIGINS`, and redeploy both halves. Vercel alone cannot run LiteLLM, Redis or PostgreSQL.
 
@@ -74,7 +74,7 @@ All screenshots are from the local Docker stack in live mode: the Playground and
 - **Request logs** add a Clear filters action when any filter is active; rows open details with keyboard focus.
 - **Modals** move focus into the dialog, trap Tab, label the dialog with its title and description, close on Escape and restore focus on close.
 - **Navigation** has a skip-to-content link, `aria-current` on the active page, a skip link target on `main`, and a mobile drawer that closes with Escape and no longer overlaps the version badge.
-- **Failure states**: API-unreachable banner, distinct error page (`app/error.tsx`), custom 404 page, loading skeletons and empty states. All motion respects `prefers-reduced-motion`.
+- **Failure states**: API-unreachable banner, distinct error pages (`app/error.tsx`, `app/global-error.tsx`), custom 404 page, retry cards on Overview, Models, Logs, Usage and Settings when their API fails, loading skeletons and empty states. All motion respects `prefers-reduced-motion`.
 - **Privacy**: the public UI does not show administrator password hints. Admin access is checked on the server.
 
 ## Architecture
@@ -156,7 +156,7 @@ Two checked-in scripts replace the earlier ad-hoc verification:
 # Against a deployed API:
 API_URL=https://your-api.example.com ./scripts/demo.py
 
-# 2. Run the headless-Chrome UI smoke test (40 checks; writes UI screenshots).
+# 2. Run the headless-Chrome UI smoke test (43 checks; writes UI screenshots).
 ./scripts/ui-smoke.mjs
 # Against the deployed dashboard:
 BASE_URL=https://modelgate-zeta.vercel.app ./scripts/ui-smoke.mjs
@@ -302,7 +302,7 @@ This repository ships a GitHub Actions workflow (`.github/workflows/ci.yml`) tha
 ```bash
 cd backend
 .venv/bin/pytest -q
-# 36 passed, 2 skipped
+# 37 passed, 2 skipped
 
 .venv/bin/ruff check app tests
 .venv/bin/ruff format --check app tests
@@ -315,12 +315,12 @@ npm run build
 
 cd ..
 ./scripts/ui-smoke.mjs
-# 40/40 UI checks passed (also 40/40 against the Vercel URL)
+# 43/43 UI checks passed (also 43/43 against the Vercel URL)
 ```
 
-The two skips are opt-in: live Gemini (`RUN_LIVE_GEMINI_TESTS=1` with a real key) and a real-Redis integration test (`pytest -m integration` with `REDIS_URL`). Backend tests use SQLite and `fakeredis`; gateway, auth, budgets, admin JWT, fallback normalization, cost sources, 429 `Retry-After`, streaming usage, public payload contracts and analytics are covered by the 36 passing tests.
+The two skips are opt-in: live Gemini (`RUN_LIVE_GEMINI_TESTS=1` with a real key) and a real-Redis integration test (`pytest -m integration` with `REDIS_URL`). Backend tests use SQLite and `fakeredis`; gateway, auth, budgets, admin JWT, fallback normalization, cost sources, 429 `Retry-After`, streaming usage, public payload contracts and analytics are covered by the 37 passing tests.
 
-The Docker stack was also exercised manually: `/health/ready` returned `ready`, invalid keys returned `401`, disallowed aliases `403`, burst traffic `429`, traces appeared in Jaeger, Prometheus scraped both `modelgate-api` and `litellm`, and the Grafana dashboard rendered live panels. Live Gemini calls were verified on 2026-12-16 with a real key: `modelgate-fast` returned `mode=live`, `provider=google`, served `gemini/gemini-2.5-flash` with provider cost, and a simulated outage fell back to `modelgate-fast`. `modelgate-fallback` streamed real SSE output from `gemini-3.5-flash`. The redeployed Vercel dashboard returned `200` for all seven pages, a custom `404` page, `40/40` UI smoke checks, and `mode=live` / `served_model=gemini/gemini-2.5-flash` from `/api/playground`.
+The Docker stack was also exercised manually: `/health/ready` returned `ready`, invalid keys returned `401`, disallowed aliases `403`, burst traffic `429`, traces appeared in Jaeger, Prometheus scraped both `modelgate-api` and `litellm`, and the Grafana dashboard rendered live panels. Live Gemini calls were verified on 2026-12-16 with a real key: `modelgate-fast` returned `mode=live`, `provider=google`, served `gemini/gemini-2.5-flash` with provider cost, and a simulated outage fell back to `modelgate-fast`. `modelgate-fallback` streamed real SSE output from `gemini-3.5-flash`. The redeployed Vercel dashboard returned `200` for all seven pages, a custom `404` page, `43/43` UI smoke checks, and `mode=live` / `served_model=gemini/gemini-2.5-flash` from `/api/playground`. Backend hardening is covered too: audit rows keep team/key target IDs, null updates to required team fields return `422`, duplicate slugs map to `409`, and the active-request gauge is released on every rejection or error path.
 
 ## Deployment
 
@@ -376,7 +376,7 @@ infra/
 scripts/
   demo.py                  normal request, fallback, 429, 402 and metrics
   capture-screenshots.mjs  headless-Chrome screenshot regeneration
-  ui-smoke.mjs             headless-Chrome UI checks and focused UI screenshots
+  ui-smoke.mjs             43 headless-Chrome UI checks and focused UI screenshots
 .github/workflows/ci.yml   backend, frontend and container CI
 docker-compose.yml
 .env.example

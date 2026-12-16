@@ -292,16 +292,16 @@ What is actually deployed and verified:
 | PostgreSQL + Redis | **Not managed** | Local Docker containers |
 | Gemini | **Live** | `gemini/gemini-2.5-flash` primary, `gemini-3.5-flash` fallback |
 
-Verified against the public URL (latest Production deployment `modelgate-677ojh6qi`, aliased to <https://modelgate-zeta.vercel.app>, 2026-12-16):
+Verified against the public URL (latest Production deployment `modelgate-3elvwsdz4`, aliased to <https://modelgate-zeta.vercel.app>, 2026-12-16):
 
 - All seven dashboard pages return `200`; an unknown path returns the custom `404`
   page.
 - `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 node scripts/ui-smoke.mjs`
-  → `40/40` browser checks passed (pages, skip links, overflow, dropdown mouse
-  and keyboard use, Clear filters, modal focus, Reset flow, mobile navigation,
-  zero console errors).
+  → `43/43` browser checks passed (pages, skip links, overflow, custom 404,
+  Overview API-failure retry and recovery, dropdown mouse and keyboard use,
+  Clear filters, modal focus, Reset flow, mobile navigation, zero console errors).
 - `POST https://modelgate-zeta.vercel.app/api/playground` → `200`, `mode=live`,
-  `served_model=gemini/gemini-2.5-flash`, `provider=google`.
+  `served_model=gemini/gemini-2.5-flash`, `provider=google`, `cost_source=litellm`.
 - `API_URL=<tunnel> ./scripts/demo.py` → normal request, simulated fallback,
   `429` with `Retry-After`, `402 budget_exceeded`, and all four Prometheus
   series present.

@@ -31,6 +31,7 @@ import {
   Card,
   CardHeader,
   CopyButton,
+  EmptyState,
   ModeBadge,
   PageHeader,
   Skeleton,
@@ -51,8 +52,6 @@ export default function SettingsPage() {
     "model": "modelgate-fast",
     "messages": [{"role": "user", "content": "Hello gateway"}]
   }'`;
-
-  const checkTone = (ok: boolean) => (ok ? "accent" : "danger");
 
   return (
     <div>
@@ -83,6 +82,21 @@ export default function SettingsPage() {
         }
       />
 
+      {settings.error && !data ? (
+        <Card>
+          <EmptyState
+            title="Could not load settings"
+            description={settings.error}
+            icon={<TriangleAlert className="h-6 w-6" />}
+            action={
+              <Button size="sm" onClick={() => { settings.refresh(); health.refresh(); }}>
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </Button>
+            }
+          />
+        </Card>
+      ) : (
+        <>
       <div className="grid gap-4 xl:grid-cols-[1.1fr_1fr]">
         <Card className="overflow-hidden">
           <CardHeader
@@ -100,6 +114,10 @@ export default function SettingsPage() {
               <Skeleton className="h-14" />
               <Skeleton className="h-14" />
             </div>
+          ) : health.error ? (
+            <p className="px-4 py-4 text-[11.5px] leading-relaxed text-faint">
+              Service health is unavailable right now.
+            </p>
           ) : health.data ? (
             <div className="grid gap-px bg-line/60 sm:grid-cols-2">
               <HealthCell
@@ -374,6 +392,8 @@ export default function SettingsPage() {
           temporary token, so serve this dashboard over HTTPS in any public deployment.
         </InfoNote>
       </div>
+        </>
+      )}
     </div>
   );
 }

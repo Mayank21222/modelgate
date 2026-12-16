@@ -10,7 +10,7 @@ Docker stack on this machine.
 # Backend
 cd backend
 .venv/bin/pytest -q
-# 36 passed, 2 skipped
+# 37 passed, 2 skipped
 
 .venv/bin/ruff check app tests
 .venv/bin/ruff format --check app tests
@@ -24,7 +24,7 @@ npm run build
 
 cd ..
 ./scripts/ui-smoke.mjs
-# 40/40 UI checks passed
+# 43/43 UI checks passed
 ```
 
 The two skips are opt-in and require real infrastructure:
@@ -43,12 +43,12 @@ REDIS_URL=redis://localhost:6379/0 .venv/bin/pytest -q -m integration
 | --- | --- | --- |
 | `tests/test_gateway_demo.py` | 12 | Demo replies, auth, allow-lists, rate limits, daily caps, input validation, `/v1/models` |
 | `tests/test_gateway_live.py` | 9 | Live path with a mocked LiteLLM (`respx`): served model, fallback headers, provider cost, local price table, 429 `Retry-After`, streaming usage, timeouts, unavailability |
-| `tests/test_admin.py` | 8 | Admin login, throttling, JWT scope, team/key mutations, audit, pruning |
+| `tests/test_admin.py` | 9 | Admin login, throttling, JWT scope, team/key mutations, audit target IDs, null update rejection, duplicate slug, pruning |
 | `tests/test_contracts.py` | 3 | Public payload contracts: provider labels, privacy flags, honest single-provider routing note, cost methodology |
 | `tests/test_config.py` | 2 | Platform database URL normalization (`postgres://` → `postgresql+asyncpg://`) |
 | `tests/test_live_gemini.py` | 1 (+1 skip) | Opt-in real Gemini round trip |
 | `tests/test_redis_integration.py` | 1 (+1 skip) | Opt-in real Redis Lua token bucket |
-| `scripts/ui-smoke.mjs` | 40 browser checks | All pages, skip links, desktop/mobile overflow, dropdown mouse+keyboard behaviour, Clear filters, modal focus, Reset flow, mobile nav, console errors |
+| `scripts/ui-smoke.mjs` | 43 browser checks | All pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry and recovery, dropdown mouse+keyboard behaviour, Clear filters, modal focus, Reset flow, mobile nav, console errors |
 
 Backend tests use SQLite and `fakeredis`, so they are deterministic and need no
 provider key or running stack.
@@ -82,14 +82,14 @@ Without `ADMIN_PASSWORD` it skips the budget check. It never prints a secret.
 
 ### Verified against the deployed dashboard
 
-Run on 2026-12-16 against the latest Production deployment (<https://modelgate-zeta.vercel.app>, deployment `modelgate-677ojh6qi`):
+Run on 2026-12-16 against the latest Production deployment (<https://modelgate-zeta.vercel.app>, deployment `modelgate-3elvwsdz4`):
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Page routes | `curl` on `/`, `/playground`, `/models`, `/teams`, `/usage`, `/logs`, `/settings`, `/does-not-exist` | `200` for every dashboard page, `404` for the custom not-found page |
-| Full browser UI smoke | `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs` | `40/40` checks passed, 0 exceptions, 0 console errors |
+| Full browser UI smoke | `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs` | `43/43` checks passed, 0 exceptions, 0 console errors (includes custom 404 and Overview retry recovery) |
 | Server-side playground route | `curl -X POST https://modelgate-zeta.vercel.app/api/playground` | `200`, `mode=live`, `served_model=gemini/gemini-2.5-flash`, `provider=google` |
-| Local live dashboard | `./scripts/ui-smoke.mjs` | `40/40` checks passed; sidebar shows *All systems nominal / LIVE* |
+| Local live dashboard | `./scripts/ui-smoke.mjs` | `43/43` checks passed; sidebar shows *All systems nominal / LIVE* |
 | Full scripted demo against the public API | `API_URL=<public API> ./scripts/demo.py` | normal, fallback, `429 Retry-After=3`, `402 budget_exceeded`, metrics present |
 | Degraded state | stop the tunnel and reload | *"Dashboard cannot reach the gateway API"* banner with the API URL and a retry button |
 
@@ -179,19 +179,26 @@ BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke
 # optional overrides: BASE_URL, API_URL, ADMIN_PASSWORD, CHROME_PATH, OUT_DIR
 ```
 
-The UI smoke test covers 40 checks: page render and skip link on all seven pages,
-desktop horizontal overflow, dropdown open/select/close by mouse and keyboard,
-the Logs Clear filters action, modal focus and Escape, Playground Reset
-restoring the sample prompt, mobile navigation and dropdown bounds at 390px,
-and zero uncaught exceptions or console errors.
+The UI smoke test covers 43 checks: page render and skip link on all seven pages,
+desktop horizontal overflow, a custom 404 page, the Overview retry state when
+its API call is blocked and recovery after Retry, dropdown open/select/close by
+mouse and keyboard, the Logs Clear filters action, modal focus and Escape,
+Playground Reset restoring the sample prompt, mobile navigation and dropdown
+bounds at 390px, and zero uncaught exceptions or console errors.
+
+Backend correctness checks added in this pass: `team.create` and `key.create`
+audit rows store the real target UUID (the row is flushed before the audit
+insert), `PATCH /api/teams/{id}` rejects explicit `null` for required fields
+with `422` instead of a database error, duplicate slugs return `409`, and the
+active-request gauge is decremented on every rejection and error path.
 
 ## 7. Known gaps
 
 - No load test, chaos test, full Playwright suite, visual regression baseline or
-  coverage threshold. Browser behaviour is covered by the 40-check
+  coverage threshold. Browser behaviour is covered by the 43-check
   headless-Chrome smoke script.
 - Live-provider and real-Redis tests are opt-in; they are not part of the
-  default 36-test run.
+  default 37-test run.
 - CI syntax-checks the browser scripts and builds both halves, but does not
   launch Chrome or a full Docker stack.
 - Public deployment requires a backend host and payment/plan approval; see

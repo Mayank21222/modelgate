@@ -317,7 +317,16 @@ export default function LogsPage() {
             ))}
           </div>
         ) : logs.error ? (
-          <EmptyState title="Could not load logs" description={logs.error} icon={<TriangleAlert className="h-6 w-6" />} />
+          <EmptyState
+            title="Could not load logs"
+            description={logs.error}
+            icon={<TriangleAlert className="h-6 w-6" />}
+            action={
+              <Button size="sm" onClick={logs.refresh}>
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </Button>
+            }
+          />
         ) : (
           <LogTable logs={rows} onSelect={setSelected} />
         )}

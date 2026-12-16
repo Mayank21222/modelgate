@@ -263,7 +263,7 @@ replaced.
 | Module | Responsibility |
 | --- | --- |
 | `frontend/app/*/page.tsx` | Overview, playground, models, teams, usage, logs, settings |
-| `frontend/app/error.tsx`, `frontend/app/not-found.tsx` | Friendly recoverable error and 404 pages |
+| `frontend/app/error.tsx`, `frontend/app/global-error.tsx`, `frontend/app/not-found.tsx` | Friendly recoverable route errors, root fallback and 404 pages |
 | `frontend/app/api/playground/route.ts` | Server-only demo-key proxy, model allow-list, header forwarding |
 | `frontend/components/shell.tsx` | Navigation, skip link, mobile drawer, global mode/service status |
 | `frontend/components/select.tsx` | Accessible listbox select rendered in a portal (icons, hints, meta badges, keyboard support, viewport clamping) |
@@ -337,7 +337,10 @@ reset pagination; Clear filters appears only when a filter is active.
 Escape or the overlay closes it, and the close button has reserved header space
 so it never overlaps the version badge.
 4. **Failure states:** API-unreachable banner with the attempted URL and retry,
-page-level error boundary with retry, custom 404, and skeletons while loading.
+page-level error boundary with retry, root global error fallback, custom 404,
+per-page retry cards on Overview, Models, Logs, Usage and Settings, inline
+chart/health unavailable notes, and skeletons while loading. The Overview
+retry flow is covered by the browser smoke test.
 5. **Accessibility:** skip link to `#main-content`, `aria-current` on the active
 nav item, `aria-expanded`/`aria-controls` on nav and selects, `focus-visible`
 outlines, semantic landmarks (`aside`, `nav`, `main`, `table`) and reduced-motion
@@ -345,6 +348,19 @@ support that disables animations and transitions.
 
 Remaining UX limitations: one dark theme only, no translation layer and no
 visual-regression snapshot baseline.
+
+### 5.2.3 Backend correctness guarantees
+
+- `team.create` and `key.create` flush the row before writing the audit entry,
+  so `audit_logs.target_id` holds the new UUID instead of `NULL`.
+- `PATCH /api/teams/{id}` rejects explicit `null` for non-nullable fields
+  (`name`, `monthly_budget_usd`, `rpm_limit`, `burst_limit`, `active`) with
+  `422`; nullable limits remain clearable.
+- Duplicate slugs are checked before insert and a concurrent `IntegrityError`
+  is rolled back and mapped to `409`.
+- `gateway_active_requests` is incremented once per gateway request and
+  decremented on every rejection, quota failure, provider error and stream
+  finalizer, including client disconnect.
 
 ### 5.3 Data model
 
@@ -613,7 +629,7 @@ Changing an environment variable requires recreating the affected container
 | Frontend | TypeScript, `next build` | types, production build |
 | CI | GitHub Actions | backend tests/lint, frontend typecheck/build, API container build |
 | Scripted proof | `scripts/demo.py` | normal call, simulated fallback, 429, 402 and metrics against a running API |
-| Browser UI smoke | `scripts/ui-smoke.mjs` | 40 headless-Chrome checks: all pages, skip links, desktop/mobile overflow, dropdown mouse/keyboard, Clear filters, modal focus, Reset flow, mobile nav, console errors; also run against the Vercel URL |
+| Browser UI smoke | `scripts/ui-smoke.mjs` | 43 headless-Chrome checks: all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry/recovery, dropdown mouse/keyboard, Clear filters, modal focus, Reset flow, mobile nav, console errors; also run against the Vercel URL |
 | Screenshots | `scripts/capture-screenshots.mjs` | headless-Chrome captures, checked in so they can be regenerated |
 | Manual stack | Docker Compose | health, 401/403/429, traces in Jaeger, Prometheus scrape, Grafana panels, live Gemini round trip |
 

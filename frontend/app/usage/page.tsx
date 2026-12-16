@@ -98,6 +98,11 @@ export default function UsagePage() {
             title="Analytics unavailable"
             description={usage.error}
             icon={<TriangleAlert className="h-6 w-6" />}
+            action={
+              <Button size="sm" onClick={usage.refresh}>
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </Button>
+            }
           />
         </Card>
       ) : null}
@@ -123,25 +128,57 @@ export default function UsagePage() {
         <Card className="overflow-hidden">
           <CardHeader title="Requests & errors" subtitle="Grouped results over time" icon={<Activity className="h-4 w-4" />} />
           <div className="px-2 pt-3 pb-2">
-            {usage.data ? <TrafficChart data={series} range={range} /> : <Skeleton className="mx-3 h-[232px]" />}
+            {usage.data ? (
+              <TrafficChart data={series} range={range} />
+            ) : usage.error ? (
+              <p className="flex h-[232px] items-center justify-center px-4 text-center text-[11.5px] text-faint">
+                Chart data is unavailable.
+              </p>
+            ) : (
+              <Skeleton className="mx-3 h-[232px]" />
+            )}
           </div>
         </Card>
         <Card className="overflow-hidden">
           <CardHeader title="Token mix" subtitle="Tokens sent in and written out over time" icon={<Layers className="h-4 w-4" />} />
           <div className="px-2 pt-3 pb-2">
-            {usage.data ? <TokenChart data={series} range={range} /> : <Skeleton className="mx-3 h-[232px]" />}
+            {usage.data ? (
+              <TokenChart data={series} range={range} />
+            ) : usage.error ? (
+              <p className="flex h-[232px] items-center justify-center px-4 text-center text-[11.5px] text-faint">
+                Chart data is unavailable.
+              </p>
+            ) : (
+              <Skeleton className="mx-3 h-[232px]" />
+            )}
           </div>
         </Card>
         <Card className="overflow-hidden">
           <CardHeader title="Wait time" subtitle="Full round trip, including logging" icon={<Clock className="h-4 w-4" />} />
           <div className="px-2 pt-3 pb-2">
-            {usage.data ? <LatencyChart data={series} range={range} /> : <Skeleton className="mx-3 h-[232px]" />}
+            {usage.data ? (
+              <LatencyChart data={series} range={range} />
+            ) : usage.error ? (
+              <p className="flex h-[232px] items-center justify-center px-4 text-center text-[11.5px] text-faint">
+                Chart data is unavailable.
+              </p>
+            ) : (
+              <Skeleton className="mx-3 h-[232px]" />
+            )}
           </div>
         </Card>
         <Card className="overflow-hidden">
           <CardHeader title="Estimated cost" subtitle="Not an invoice" icon={<Coins className="h-4 w-4" />} />
           <div className="px-2 pt-3 pb-2">
-            {usage.data ? <CostChart data={series} range={range} /> : <Skeleton className="mx-3 h-[232px]" />}
+            {usage.data ? (
+              <CostChart data={series} range={range} />
+            ) : usage.error ? (
+              <p className="flex h-[232px] items-center justify-center px-4 text-center text-[11.5px] text-faint">
+                Chart data is unavailable.
+              </p>
+            ) : (
+              <Skeleton className="mx-3 h-[232px]" />
+            )}
           </div>
         </Card>
       </div>

@@ -423,6 +423,12 @@ export default function PlaygroundPage() {
       />
 
       <DemoBanner settings={settings.data} />
+      {models.error && !models.data ? (
+        <div className="mb-4 rounded-lg border border-warn/20 bg-warn/[0.04] px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted">
+          <span className="font-medium text-warn">Model list unavailable.</span> Showing the built-in model names.
+          Request rates and budgets still apply on the server.
+        </div>
+      ) : null}
 
       <div className="grid items-start gap-4 xl:grid-cols-[380px_1fr]">
         <div className="space-y-4">

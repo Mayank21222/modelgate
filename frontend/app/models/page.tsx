@@ -19,7 +19,7 @@ import type { ModelsResponse, PublicSettings, RoutingStatus } from "@/lib/types"
 import { compactNumber, formatNumber, relativeTime } from "@/lib/format";
 import { errorLabel, providerLabel, routingLabel, routingTone } from "@/lib/status";
 import { useApi } from "@/lib/use-api";
-import { Badge, Button, Card, CardHeader, ModeBadge, PageHeader, Skeleton } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, ModeBadge, PageHeader, Skeleton } from "@/components/ui";
 import { DemoBanner, InfoNote } from "@/components/banner";
 
 export default function ModelsPage() {
@@ -49,6 +49,21 @@ export default function ModelsPage() {
 
       <DemoBanner settings={settings.data} />
 
+      {models.error && !data ? (
+        <Card>
+          <EmptyState
+            title="Could not load models and routing"
+            description={models.error}
+            icon={<TriangleAlert className="h-6 w-6" />}
+            action={
+              <Button size="sm" onClick={models.refresh}>
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </Button>
+            }
+          />
+        </Card>
+      ) : (
+        <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <MiniStat label="Model names" value={data ? String(data.models.length) : "—"} hint="available to your teams" icon={<Boxes className="h-3.5 w-3.5" />} />
         <MiniStat label="Provider" value="Google Gemini" hint="one model provider" icon={<Server className="h-3.5 w-3.5" />} />
@@ -273,6 +288,8 @@ export default function ModelsPage() {
           </Link>
         </InfoNote>
       </div>
+        </>
+      )}
     </div>
   );
 }

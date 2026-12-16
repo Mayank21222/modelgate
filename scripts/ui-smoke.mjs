@@ -239,6 +239,33 @@ try {
     check(`${label} has no desktop overflow`, state.overflow <= 1, `overflow=${state.overflow}px`);
   }
 
+  await navigate("/does-not-exist", 2500);
+  const notFound = await evaluate(
+    `document.body.innerText.includes("This page does not exist")`,
+  );
+  check("Unknown URL shows the custom 404 page", notFound);
+
+  // Fail the overview API call, check the retry state, then recover.
+  await send("Network.setBlockedURLs", { urls: ["*api/overview*"] });
+  await navigate("/", 3500);
+  const offline = await evaluate(
+    `(() => ({
+      title: document.body.innerText.includes("Could not load the overview"),
+      retry: [...document.querySelectorAll("button")].some((item) => item.textContent.trim().includes("Retry")),
+    }))()`,
+  );
+  check("Overview shows a retry state when its API fails", offline.title && offline.retry, JSON.stringify(offline));
+  await send("Network.setBlockedURLs", { urls: [] });
+  await clickByLabel("Retry");
+  await waitFor(
+    `!document.body.innerText.includes("Could not load the overview") && document.body.innerText.includes("Recent requests")`,
+    8000,
+  );
+  const recovered = await evaluate(
+    `!document.body.innerText.includes("Could not load the overview") && document.body.innerText.includes("Recent requests")`,
+  );
+  check("Overview Retry recovers after the API returns", recovered);
+
   // Logs: dropdown by mouse, filter clear, keyboard open/close.
   await navigate("/logs", 4500);
   const logsTriggerClicked = await evaluate(

@@ -16,6 +16,7 @@ import {
   Server,
   ShieldCheck,
   SquareTerminal,
+  TriangleAlert,
   Zap,
 } from "lucide-react";
 
@@ -33,7 +34,7 @@ import {
 } from "@/lib/format";
 import { errorLabel, providerLabel, routingLabel, routingTone } from "@/lib/status";
 import { useApi } from "@/lib/use-api";
-import { Badge, Button, Card, CardHeader, ModeBadge, PageHeader, ProgressBar, Skeleton, StatCard } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, ModeBadge, PageHeader, ProgressBar, Skeleton, StatCard } from "@/components/ui";
 import { DemoBanner, InfoNote } from "@/components/banner";
 import { TrafficChart } from "@/components/charts";
 import { LogDetail, LogTable } from "@/components/log-table";
@@ -72,6 +73,7 @@ export default function OverviewPage() {
   const previous = overview.data?.previous;
   const mode = overview.data?.mode ?? settings.data?.mode;
   const loading = overview.loading && !overview.data;
+  const failed = Boolean(overview.error && !overview.data);
 
   return (
     <div>
@@ -105,6 +107,28 @@ export default function OverviewPage() {
 
       <DemoBanner settings={settings.data} />
 
+      {failed ? (
+        <Card>
+          <EmptyState
+            title="Could not load the overview"
+            description={overview.error ?? "The gateway API did not answer."}
+            icon={<TriangleAlert className="h-6 w-6" />}
+            action={
+              <Button
+                size="sm"
+                onClick={() => {
+                  overview.refresh();
+                  series.refresh();
+                  breakdown.refresh();
+                }}
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </Button>
+            }
+          />
+        </Card>
+      ) : (
+        <>
       {loading ? (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
           {Array.from({ length: 5 }).map((_, index) => (
@@ -165,6 +189,10 @@ export default function OverviewPage() {
           <div className="px-2 pt-3 pb-2">
             {series.data ? (
               <TrafficChart data={series.data.series} range="24h" />
+            ) : series.error ? (
+              <p className="flex h-[240px] items-center justify-center px-4 text-center text-[11.5px] text-faint">
+                Request traffic is unavailable right now.
+              </p>
             ) : (
               <Skeleton className="mx-3 h-[240px]" />
             )}
@@ -292,6 +320,9 @@ export default function OverviewPage() {
             {breakdown.data && breakdown.data.by_team.length === 0 ? (
               <p className="py-6 text-center text-[12px] text-faint">No team traffic in this window yet.</p>
             ) : null}
+            {breakdown.error && !breakdown.data ? (
+              <p className="py-6 text-center text-[12px] text-faint">Team spend is unavailable right now.</p>
+            ) : null}
           </div>
           <div className="border-t border-line/70 px-4 py-3">
             <p className="text-[11px] leading-relaxed text-faint">
@@ -348,6 +379,8 @@ export default function OverviewPage() {
           <span className="text-muted">Demo</span> otherwise.
         </InfoNote>
       </div>
+        </>
+      )}
 
       <LogDetail log={selected} onClose={() => setSelected(null)} />
     </div>

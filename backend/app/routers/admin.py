@@ -7,6 +7,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from redis.exceptions import RedisError
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..analytics import team_usage_rows
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 MAX_LOGIN_ATTEMPTS = 10
 LOGIN_WINDOW_SECONDS = 900
+NON_NULL_TEAM_FIELDS = {"name", "monthly_budget_usd", "rpm_limit", "burst_limit", "active"}
 
 
 async def _audit(
@@ -160,6 +162,7 @@ async def create_team(
         is_demo=payload.is_demo,
     )
     session.add(team)
+    await session.flush()
     await _audit(
         session,
         actor="admin",
@@ -168,7 +171,13 @@ async def create_team(
         target_id=team.id,
         detail={"slug": payload.slug, "budget": payload.monthly_budget_usd},
     )
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409, detail="A team with that slug already exists."
+        ) from exc
     await session.refresh(team)
     return (await team_usage_rows(session, [team]))[0]
 
@@ -185,6 +194,9 @@ async def update_team(
     if team is None:
         raise HTTPException(status_code=404, detail="Team not found.")
     updates = payload.model_dump(exclude_unset=True)
+    for field in NON_NULL_TEAM_FIELDS & updates.keys():
+        if updates[field] is None:
+            raise HTTPException(status_code=422, detail=f"Field '{field}' cannot be null.")
     if "allowed_models" in updates:
         updates["allowed_models"] = _validate_models(request, updates["allowed_models"])
     if "monthly_budget_usd" in updates and updates["monthly_budget_usd"] is not None:
@@ -226,6 +238,7 @@ async def create_key(
         created_by="admin",
     )
     session.add(key)
+    await session.flush()
     await _audit(
         session,
         actor="admin",
