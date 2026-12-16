@@ -99,7 +99,7 @@ flowchart LR
 
 ### One request
 
-1. `Authorization: Bearer sk-mg-…` is SHA-256 hashed and looked up. Unknown or revoked keys fail with `401 invalid_api_key`.
+1. `Authorization: Bearer sk-mg-…` is SHA-256 hashed and looked up. Unknown keys fail with `401 invalid_api_key`; revoked keys fail with `401 revoked_api_key`.
 2. The team's model allow-list is checked (`403 model_not_allowed`).
 3. A Redis Lua script consumes one token from the team bucket (`429 rate_limit_exceeded`, with `Retry-After`).
 4. Monthly budget and daily request/token quotas are checked against durable `usage_counters` rows under a row lock (`402`/`429`). An admitted request reserves one daily request slot and an estimated maximum cost; rejected requests reserve nothing.

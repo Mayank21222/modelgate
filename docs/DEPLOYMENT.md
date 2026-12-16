@@ -304,7 +304,7 @@ What is actually deployed and verified:
 | PostgreSQL + Redis | **Not managed** | Local Docker containers |
 | Gemini | **Live** | `gemini/gemini-2.5-flash` primary, `gemini-3.5-flash` fallback |
 
-Verified against the public URL (latest Production deployment `modelgate-3elvwsdz4`, aliased to <https://modelgate-zeta.vercel.app>, 2026-12-16):
+Verified against the public URL (latest Production deployment `modelgate-bvvnmz3r7`, aliased to <https://modelgate-zeta.vercel.app>, 2026-12-16):
 
 - All seven dashboard pages return `200`; an unknown path returns the custom `404`
   page. The dashboard now shows the sign-in gate until `ADMIN_PASSWORD` is entered.
@@ -318,7 +318,7 @@ Verified against the public URL (latest Production deployment `modelgate-3elvwsd
 - `POST /api/playground` without a session returns `401 admin_session_required`;
   with an admin session it returns `200`, `mode=live`,
   `served_model=gemini/gemini-2.5-flash`, `provider=google`, `cost_source=litellm`.
-- The old public default demo key returns `401 invalid_api_key`; the rotated key
+- The old public default demo key returns `401 revoked_api_key`; the rotated key
   in local `.env` and the updated Vercel `MODELGATE_DEMO_KEY` work, and the old
   stored demo key is marked revoked.
 - Local backend tests: `53 passed, 2 skipped` (two opt-in live Gemini tests);

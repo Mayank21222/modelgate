@@ -92,7 +92,7 @@ Without `ADMIN_PASSWORD` it skips the budget check. It never prints a secret.
 
 ### Verified against the deployed dashboard
 
-Run on 2026-12-16 against the latest Production deployment (<https://modelgate-zeta.vercel.app>, deployment `modelgate-3elvwsdz4`; the security pass redeployment is recorded in `docs/DEPLOYMENT.md`):
+Run on 2026-12-16 against the latest Production deployment (<https://modelgate-zeta.vercel.app>, deployment `modelgate-bvvnmz3r7`, also recorded in `docs/DEPLOYMENT.md`):
 
 | Check | Command | Result |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ Run on 2026-12-16 against the latest Production deployment (<https://modelgate-z
 | Full browser UI smoke | `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs` | `46/46` checks passed, 0 exceptions, 0 console errors; includes sign-in gate, unauthenticated playground rejection, sign-in, custom 404 and Overview retry recovery |
 | Unauthenticated read APIs | `curl` on `/api/overview`, `/api/logs`, `/api/teams`, `/api/models`, `/api/analytics/*` | `401` Administrator sign-in required |
 | Server-side playground route | `POST /api/playground` without session / with admin session | `401` without session / `200` with session, `mode=live`, `served_model=gemini/gemini-2.5-flash`, `provider=google` |
-| Rotated demo key | request with the old public default key | `401 invalid_api_key`; old stored key marked revoked |
+| Rotated demo key | request with the old public default key | `401 revoked_api_key`; key marked revoked |
 | Local live dashboard | `./scripts/ui-smoke.mjs` | `46/46` checks passed; sidebar shows *All systems nominal / LIVE* |
 | Full scripted demo against the public API | `API_URL=<public API> ./scripts/demo.py` | normal, fallback, `429 Retry-After`, `402 budget_exceeded`, metrics present |
 | Degraded state | stop the tunnel and reload | *"Dashboard cannot reach the gateway API"* banner with the API URL and a retry button |
