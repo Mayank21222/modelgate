@@ -284,7 +284,8 @@ If the playground returns `502`/`500`, check that `MODELGATE_API_URL` is reachab
 
 - The full stack is verified locally with Docker Compose.
 - GitHub Actions runs backend tests/lint, frontend typecheck/build and an API
-  container build on every push.
+  container build on every push. The repository is
+  <https://github.com/Mayank21222/modelgate> and CI is green.
 - Vercel CLI is authenticated, but the dashboard was **not** deployed because
   the backend has no public host yet. A frontend-only deploy would show
   connection errors, so it was intentionally skipped.

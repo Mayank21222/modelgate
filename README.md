@@ -6,7 +6,7 @@ A multi-tenant LLM gateway you can actually inspect: an OpenAI-compatible API, p
 
 The project is a reference implementation, not a hosted product. It runs end to end in Docker with **no Gemini key** by answering in a clearly labelled demo mode, and switches to real Gemini traffic when `GEMINI_API_KEY` is present.
 
-**Status:** the full stack is verified locally. Public hosting requires a backend host with PostgreSQL, Redis and a persistent LiteLLM process; the exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). This repository does not claim a live public URL by default — add one here only after it is actually deployed.
+**Status:** the full stack is verified locally. Public hosting requires a backend host with PostgreSQL, Redis and a persistent LiteLLM process; the exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). This repository does not claim a live public URL by default — add one here only after it is actually deployed. Source and CI: <https://github.com/Mayank21222/modelgate>.
 
 ![Overview](docs/screenshots/overview.png)
 
