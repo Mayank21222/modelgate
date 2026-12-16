@@ -44,8 +44,8 @@ export function LogTable({
             <th>Model</th>
             {!compact ? <th>Provider</th> : null}
             <th>Status</th>
-            <th className="text-right">Tokens</th>
-            <th className="text-right">Latency</th>
+            {!compact ? <th className="text-right">Tokens</th> : null}
+            {!compact ? <th className="text-right">Latency</th> : null}
             {!compact ? <th className="text-right">Cost</th> : null}
             {!compact ? <th>Request ID</th> : null}
           </tr>
@@ -55,12 +55,28 @@ export function LogTable({
             <tr
               key={log.request_id}
               onClick={() => onSelect?.(log)}
-              className={onSelect ? "cursor-pointer" : undefined}
+              onKeyDown={
+                onSelect
+                  ? (event) => {
+                      if (event.target !== event.currentTarget) return;
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onSelect(log);
+                      }
+                    }
+                  : undefined
+              }
+              tabIndex={onSelect ? 0 : undefined}
+              role={onSelect ? "button" : undefined}
+              aria-label={onSelect ? `Open request ${log.request_id} from ${log.team.name}` : undefined}
+              className={onSelect ? "cursor-pointer focus-visible:bg-elevated/60 focus-visible:outline-none" : undefined}
             >
               <td className="font-mono text-[11px] whitespace-nowrap text-faint">{formatDate(log.created_at)}</td>
               <td>
                 <div className="flex items-center gap-1.5">
-                  <span className="max-w-[110px] truncate text-[12.5px] text-fg">{log.team.name}</span>
+                  <span className="max-w-[150px] truncate text-[12.5px] text-fg" title={log.team.name}>
+                    {log.team.name}
+                  </span>
                   {!compact && log.team.slug === "demo-sandbox" ? <Badge tone="warn">DEMO</Badge> : null}
                 </div>
               </td>
@@ -88,10 +104,16 @@ export function LogTable({
                   <StatusBadge log={log} />
                 </div>
               </td>
-              <td className="text-right font-mono text-[11.5px] text-muted tabular">
-                {formatNumber(log.input_tokens + log.output_tokens)}
-              </td>
-              <td className="text-right font-mono text-[11.5px] text-muted tabular">{formatLatency(log.latency_ms)}</td>
+              {!compact ? (
+                <td className="text-right font-mono text-[11.5px] text-muted tabular">
+                  {formatNumber(log.input_tokens + log.output_tokens)}
+                </td>
+              ) : null}
+              {!compact ? (
+                <td className="text-right font-mono text-[11.5px] text-muted tabular">
+                  {formatLatency(log.latency_ms)}
+                </td>
+              ) : null}
               {!compact ? (
                 <td className="text-right font-mono text-[11.5px] whitespace-nowrap text-muted tabular">
                   {formatCurrency(log.cost_usd, 4)}

@@ -50,6 +50,8 @@ jobs:
       - run: npm run build
       - name: Check screenshot script syntax
         run: node --check ../scripts/capture-screenshots.mjs
+      - name: Check UI smoke script syntax
+        run: node --check ../scripts/ui-smoke.mjs
 
   docker:
     name: API container build

@@ -144,28 +144,123 @@ body::after {
 }
 
 .btn {
-  @apply inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-[13px] font-medium transition select-none disabled:cursor-not-allowed disabled:opacity-45;
+  @apply relative inline-flex items-center justify-center gap-2 overflow-hidden rounded-lg border px-3 py-2 text-[13px] font-medium transition-[background-color,border-color,color,box-shadow,transform] duration-150 select-none disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-45;
+}
+
+.btn:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+.btn:not(:disabled):active {
+  transform: translateY(0);
+}
+
+.btn > svg {
+  transition: transform 150ms ease;
+}
+
+.btn:not(:disabled):hover > svg {
+  transform: scale(1.08);
 }
 
 .btn-primary {
-  @apply border-accent/30 bg-accent/12 text-accent hover:bg-accent/20;
+  @apply border-accent/40 text-accent;
+  background: linear-gradient(180deg, rgb(94 234 212 / 0.20), rgb(94 234 212 / 0.09));
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.09) inset,
+    0 10px 24px -18px rgb(94 234 212 / 0.75);
+}
+
+.btn-primary:hover {
+  @apply border-accent/60 text-accent;
+  background: linear-gradient(180deg, rgb(94 234 212 / 0.28), rgb(94 234 212 / 0.14));
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.12) inset,
+    0 12px 28px -16px rgb(94 234 212 / 0.85),
+    0 0 0 3px rgb(94 234 212 / 0.06);
 }
 
 .btn-ghost {
-  @apply border-line-strong/60 bg-raised/70 text-muted hover:border-line-strong hover:bg-elevated hover:text-fg;
+  @apply border-line-strong/60 text-muted;
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0.015));
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset;
+}
+
+.btn-ghost:hover {
+  @apply border-line-strong bg-elevated text-fg;
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.06) inset,
+    0 8px 18px -14px rgb(0 0 0 / 0.9);
 }
 
 .btn-danger {
-  @apply border-danger/25 bg-danger/8 text-danger hover:bg-danger/15;
+  @apply border-danger/30 text-danger;
+  background: linear-gradient(180deg, rgb(248 113 113 / 0.14), rgb(248 113 113 / 0.07));
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.05) inset;
+}
+
+.btn-danger:hover {
+  @apply border-danger/55;
+  background: linear-gradient(180deg, rgb(248 113 113 / 0.24), rgb(248 113 113 / 0.12));
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 0.07) inset,
+    0 10px 22px -16px rgb(248 113 113 / 0.6);
 }
 
 .btn-sm {
-  @apply px-2.5 py-1.5 text-[12px];
+  @apply gap-1.5 px-2.5 py-1.5 text-[12px];
+}
+
+/* Floating select menu */
+@keyframes select-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.select-menu {
+  transform-origin: top center;
+  animation: select-in 140ms cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+.input:hover:not(:disabled) {
+  border-color: rgb(44 55 72 / 0.95);
+}
+
+.input:focus-visible {
+  outline: 2px solid rgb(94 234 212 / 0.35);
+  outline-offset: 1px;
+}
+
+.no-scrollbar {
+  scrollbar-width: thin;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  width: 8px;
+}
+
+.no-scrollbar::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.08);
+  border-radius: 999px;
 }
 
 .focus-ring:focus-visible {
   outline: 2px solid rgb(94 234 212 / 0.5);
   outline-offset: 2px;
+}
+
+.skip-link {
+  @apply fixed top-3 left-3 z-[100] -translate-y-24 rounded-lg border border-accent/50 bg-panel px-3 py-2 text-[12px] font-medium text-accent shadow-xl transition-transform;
+}
+
+.skip-link:focus-visible {
+  @apply translate-y-0 outline-2 outline-offset-2 outline-accent/60;
 }
 
 @keyframes pulse-dot {
@@ -216,4 +311,15 @@ body::after {
 
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
 }

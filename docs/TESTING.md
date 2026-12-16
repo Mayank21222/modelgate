@@ -21,6 +21,10 @@ cd ../frontend
 npm run typecheck
 npm run build
 # compiled successfully; type check passed
+
+cd ..
+./scripts/ui-smoke.mjs
+# 40/40 UI checks passed
 ```
 
 The two skips are opt-in and require real infrastructure:
@@ -44,6 +48,7 @@ REDIS_URL=redis://localhost:6379/0 .venv/bin/pytest -q -m integration
 | `tests/test_config.py` | 2 | Platform database URL normalization (`postgres://` → `postgresql+asyncpg://`) |
 | `tests/test_live_gemini.py` | 1 (+1 skip) | Opt-in real Gemini round trip |
 | `tests/test_redis_integration.py` | 1 (+1 skip) | Opt-in real Redis Lua token bucket |
+| `scripts/ui-smoke.mjs` | 40 browser checks | All pages, skip links, desktop/mobile overflow, dropdown mouse+keyboard behaviour, Clear filters, modal focus, Reset flow, mobile nav, console errors |
 
 Backend tests use SQLite and `fakeredis`, so they are deterministic and need no
 provider key or running stack.
@@ -77,18 +82,21 @@ Without `ADMIN_PASSWORD` it skips the budget check. It never prints a secret.
 
 ### Verified against the deployed dashboard
 
-Run on 2026-12-16 against <https://modelgate-zeta.vercel.app>:
+Run on 2026-12-16 against the latest Production deployment (<https://modelgate-zeta.vercel.app>, deployment `modelgate-677ojh6qi`):
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Dashboard renders with live data | `BASE_URL=https://modelgate-zeta.vercel.app ./scripts/capture-screenshots.mjs` | 11 screenshots, sidebar shows *All systems nominal / LIVE* |
-| Server-side playground route | `curl -X POST https://modelgate-zeta.vercel.app/api/playground` | `200`, `mode=live`, `served_model=gemini/gemini-2.5-flash`, `cost_source=litellm` |
-| Browser → API (CORS) | screenshots of Overview, Logs, Usage, Teams | panels populate; no "API unreachable" banner |
+| Page routes | `curl` on `/`, `/playground`, `/models`, `/teams`, `/usage`, `/logs`, `/settings`, `/does-not-exist` | `200` for every dashboard page, `404` for the custom not-found page |
+| Full browser UI smoke | `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs` | `40/40` checks passed, 0 exceptions, 0 console errors |
+| Server-side playground route | `curl -X POST https://modelgate-zeta.vercel.app/api/playground` | `200`, `mode=live`, `served_model=gemini/gemini-2.5-flash`, `provider=google` |
+| Local live dashboard | `./scripts/ui-smoke.mjs` | `40/40` checks passed; sidebar shows *All systems nominal / LIVE* |
 | Full scripted demo against the public API | `API_URL=<public API> ./scripts/demo.py` | normal, fallback, `429 Retry-After=3`, `402 budget_exceeded`, metrics present |
 | Degraded state | stop the tunnel and reload | *"Dashboard cannot reach the gateway API"* banner with the API URL and a retry button |
 
 The public dashboard's API is bridged from the local Docker stack; see
-`docs/DEPLOYMENT.md` §8 for what is permanent and what is not.
+`docs/DEPLOYMENT.md` §8 for what is permanent and what is not. Screenshots are
+captured from the local live-mode stack so they do not depend on the tunnel
+staying up.
 
 ## 4. CI
 
@@ -134,8 +142,9 @@ Provider limits observed during verification: `gemini-3.1-pro-preview` returned
 ## 6. Screenshot evidence
 
 Screenshots are captured with headless Chrome (no new dependency or account) and
-live in `docs/screenshots/`. The current set was captured from the deployed
-dashboard at <https://modelgate-zeta.vercel.app>, so they show the public build.
+live in `docs/screenshots/`. The current set was captured from the local Docker
+stack in live mode; the deployed dashboard is verified with the UI smoke test
+and live API checks in section 3.
 
 | File | What it shows |
 | --- | --- |
@@ -150,26 +159,42 @@ dashboard at <https://modelgate-zeta.vercel.app>, so they show the public build.
 | `logs-detail.png` | Metadata detail for one request |
 | `settings.png` | Health checks, privacy guarantees, server reference |
 | `grafana.png` | Provisioned Grafana dashboard (local observability stack) |
+| `ui-dropdown-logs.png` | Styled Logs filter dropdown with icons, hints, selected mark and option count |
+| `ui-dropdown-playground.png` | Playground model menu with descriptions and the test-model badge |
+| `ui-dropdown-mobile.png` | Mobile dropdown staying inside the 390px viewport |
+| `ui-mobile-nav.png` | Mobile navigation drawer with readable close button |
+| `ui-mobile-overview.png` | Full mobile Overview page |
 
-Screenshots can lag a UI change. Regenerate them with the checked-in script:
+Screenshots can lag a UI change. Regenerate them and run the interactive UI
+checks with the checked-in scripts:
 
 ```bash
-# Against the deployed dashboard
-BASE_URL=https://modelgate-zeta.vercel.app API_URL=https://<api-host> \
-  ./scripts/capture-screenshots.mjs
-
 # Against the local stack
 docker compose up -d --build frontend
+./scripts/ui-smoke.mjs
 ./scripts/capture-screenshots.mjs
+
+# Smoke test against the deployed dashboard (skip screenshot writes)
+BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs
 # optional overrides: BASE_URL, API_URL, ADMIN_PASSWORD, CHROME_PATH, OUT_DIR
 ```
 
+The UI smoke test covers 40 checks: page render and skip link on all seven pages,
+desktop horizontal overflow, dropdown open/select/close by mouse and keyboard,
+the Logs Clear filters action, modal focus and Escape, Playground Reset
+restoring the sample prompt, mobile navigation and dropdown bounds at 390px,
+and zero uncaught exceptions or console errors.
+
 ## 7. Known gaps
 
-- No load test, chaos test, Playwright browser suite or coverage threshold.
+- No load test, chaos test, full Playwright suite, visual regression baseline or
+  coverage threshold. Browser behaviour is covered by the 40-check
+  headless-Chrome smoke script.
 - Live-provider and real-Redis tests are opt-in; they are not part of the
   default 36-test run.
-- Screenshot capture is a browser automation script, but CI does not run it.
+- CI syntax-checks the browser scripts and builds both halves, but does not
+  launch Chrome or a full Docker stack.
 - Public deployment requires a backend host and payment/plan approval; see
   `docs/DEPLOYMENT.md`.
 - Token counts in demo mode come from a local estimator and are approximate.
+- The dashboard has one dark theme and no translation layer.

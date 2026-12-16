@@ -76,6 +76,7 @@ function NavLink({
     <Link
       href={href}
       onClick={onClick}
+      aria-current={active ? "page" : undefined}
       className={cn(
         "focus-ring group relative flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-[12.5px] transition-colors",
         active
@@ -182,12 +183,21 @@ export function Shell({ children }: { children: React.ReactNode }) {
     setMobileOpen(false);
   }, [pathname]);
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [mobileOpen]);
+
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
 
-  const sidebar = (
+  const renderSidebar = (mobile = false) => (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2.5 px-4 py-4">
+      <div className={cn("flex items-center gap-2.5 px-4 py-4", mobile && "pr-11")}>
         <LogoMark />
         <div className="leading-tight">
           <p className="text-[13.5px] font-semibold tracking-[-0.01em] text-fg">ModelGate</p>
@@ -198,7 +208,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </span>
       </div>
 
-      <nav className="flex-1 space-y-5 overflow-y-auto px-2.5 pt-2 pb-4">
+      <nav aria-label="Main navigation" className="flex-1 space-y-5 overflow-y-auto px-2.5 pt-2 pb-4">
         {NAV.map((group) => (
           <div key={group.label}>
             <p className="px-2.5 pb-1.5 font-mono text-[9px] font-medium tracking-[0.16em] text-faint/80 uppercase">
@@ -234,23 +244,32 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen lg:flex">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-[228px] border-r border-line bg-panel/45 backdrop-blur-xl lg:block">
-        {sidebar}
+        {renderSidebar()}
       </aside>
 
       {mobileOpen ? (
         <div className="fixed inset-0 z-40 lg:hidden">
           <div className="absolute inset-0 bg-base/80 backdrop-blur-sm" onClick={() => setMobileOpen(false)} />
-          <aside className="absolute inset-y-0 left-0 w-[250px] border-r border-line bg-panel">
+          <aside
+            id="mobile-navigation"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation"
+            className="absolute inset-y-0 left-0 w-[250px] border-r border-line bg-panel shadow-2xl"
+          >
             <button
               type="button"
               onClick={() => setMobileOpen(false)}
               aria-label="Close navigation"
-              className="absolute top-4 right-3 rounded-md p-1 text-faint hover:text-fg"
+              className="focus-ring absolute top-4 right-3 rounded-md p-1 text-faint hover:text-fg"
             >
               <X className="h-4 w-4" />
             </button>
-            {sidebar}
+            {renderSidebar(true)}
           </aside>
         </div>
       ) : null}
@@ -261,7 +280,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={() => setMobileOpen(true)}
             aria-label="Open navigation"
-            className="rounded-md p-1 text-muted hover:text-fg"
+            aria-expanded={mobileOpen}
+            aria-controls="mobile-navigation"
+            className="focus-ring rounded-md p-1 text-muted hover:text-fg"
           >
             <Menu className="h-5 w-5" />
           </button>
@@ -271,7 +292,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
           <Activity className="ml-auto h-4 w-4 text-faint" />
         </header>
-        <main className="mx-auto w-full max-w-[1500px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1500px] px-4 py-6 outline-none sm:px-6 lg:px-8 lg:py-8">
           <ConnectionBanner />
           {children}
         </main>

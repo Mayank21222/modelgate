@@ -2,13 +2,18 @@
 
 import { useMemo, useState } from "react";
 import {
+  Boxes,
   ChevronLeft,
   ChevronRight,
+  CircleCheck,
   Download,
+  GitBranch,
   RefreshCw,
   ScrollText,
   ShieldCheck,
   TriangleAlert,
+  Users,
+  X,
 } from "lucide-react";
 
 import { api } from "@/lib/api";
@@ -27,6 +32,7 @@ import {
   Skeleton,
 } from "@/components/ui";
 import { LogDetail, LogTable } from "@/components/log-table";
+import { Select, type SelectOption } from "@/components/select";
 import { InfoNote } from "@/components/banner";
 
 type Range = "1h" | "24h" | "7d" | "30d";
@@ -35,6 +41,18 @@ const RANGE_OPTIONS: { value: Range; label: string }[] = [
   { value: "24h", label: "24H" },
   { value: "7d", label: "7D" },
   { value: "30d", label: "30D" },
+];
+
+const STATUS_OPTIONS: SelectOption<string>[] = [
+  { value: "", label: "Any status", hint: "All results", icon: <CircleCheck className="h-3.5 w-3.5" /> },
+  { value: "success", label: "Success", hint: "Completed replies", icon: <CircleCheck className="h-3.5 w-3.5" /> },
+  { value: "error", label: "Error", hint: "Rejected or failed", icon: <TriangleAlert className="h-3.5 w-3.5" /> },
+];
+
+const FALLBACK_OPTIONS: SelectOption<string>[] = [
+  { value: "", label: "Any", hint: "No backup filter", icon: <GitBranch className="h-3.5 w-3.5" /> },
+  { value: "true", label: "Backup used", hint: "Second model answered", icon: <GitBranch className="h-3.5 w-3.5" /> },
+  { value: "false", label: "First choice answered", hint: "No backup needed", icon: <GitBranch className="h-3.5 w-3.5" /> },
 ];
 
 const PAGE_SIZE = 50;
@@ -73,11 +91,49 @@ export default function LogsPage() {
     { intervalMs: 20_000 },
   );
 
+  const teamOptions = useMemo<SelectOption<string>[]>(
+    () => [
+      { value: "", label: "All teams", hint: "No team filter", icon: <Users className="h-3.5 w-3.5" /> },
+      ...(teams.data ?? []).map((team) => ({
+        value: team.id,
+        label: team.name,
+        hint: team.is_demo ? "Demo team · public playground" : `Team · ${team.slug}`,
+        meta: team.is_demo ? "DEMO" : undefined,
+        icon: <Users className="h-3.5 w-3.5" />,
+      })),
+    ],
+    [teams.data],
+  );
+
+  const modelOptions = useMemo<SelectOption<string>[]>(
+    () => [
+      { value: "", label: "All models", hint: "No model filter", icon: <Boxes className="h-3.5 w-3.5" /> },
+      ...(models.data?.models ?? []).map((entry) => ({
+        value: entry.alias,
+        label: entry.alias,
+        hint: entry.provider_label,
+        meta: entry.is_simulation ? "TEST" : undefined,
+        icon: <Boxes className="h-3.5 w-3.5" />,
+      })),
+    ],
+    [models.data],
+  );
+
   const rows = logs.data?.data ?? [];
   const total = logs.data?.pagination.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
+  const filtersActive = Boolean(teamId || model || status || fallback);
+
   function resetPage() {
+    setPage(0);
+  }
+
+  function clearFilters() {
+    setTeamId("");
+    setModel("");
+    setStatus("");
+    setFallback("");
     setPage(0);
   }
 
@@ -173,72 +229,67 @@ export default function LogsPage() {
         <div className="flex flex-wrap items-end gap-3 px-4 py-3.5">
           <div className="flex flex-col gap-1.5">
             <span className="label-mono">Range</span>
-            <Segmented options={RANGE_OPTIONS} value={range} onChange={(value) => { setRange(value); resetPage(); }} />
+            <Segmented label="Time range" options={RANGE_OPTIONS} value={range} onChange={(value) => { setRange(value); resetPage(); }} />
           </div>
-          <div className="min-w-[150px]">
+          <div className="min-w-[170px]">
             <Field label="Team" htmlFor="filter-team">
-              <select
+              <Select
                 id="filter-team"
-                className="input py-1.5 text-[12px]"
+                label="Team"
+                size="sm"
+                menuWidth={260}
                 value={teamId}
-                onChange={(event) => { setTeamId(event.target.value); resetPage(); }}
-              >
-                <option value="" className="bg-panel">All teams</option>
-                {(teams.data ?? []).map((team) => (
-                  <option key={team.id} value={team.id} className="bg-panel">
-                    {team.name}
-                  </option>
-                ))}
-              </select>
+                options={teamOptions}
+                onChange={(value) => { setTeamId(value); resetPage(); }}
+              />
             </Field>
           </div>
-          <div className="min-w-[160px]">
+          <div className="min-w-[180px]">
             <Field label="Model" htmlFor="filter-model">
-              <select
+              <Select
                 id="filter-model"
-                className="input py-1.5 text-[12px]"
+                label="Model"
+                size="sm"
+                menuWidth={260}
                 value={model}
-                onChange={(event) => { setModel(event.target.value); resetPage(); }}
-              >
-                <option value="" className="bg-panel">All models</option>
-                {(models.data?.models ?? []).map((entry) => (
-                  <option key={entry.alias} value={entry.alias} className="bg-panel">
-                    {entry.alias}
-                  </option>
-                ))}
-              </select>
+                options={modelOptions}
+                onChange={(value) => { setModel(value); resetPage(); }}
+              />
             </Field>
           </div>
-          <div className="min-w-[125px]">
+          <div className="min-w-[145px]">
             <Field label="Status" htmlFor="filter-status">
-              <select
+              <Select
                 id="filter-status"
-                className="input py-1.5 text-[12px]"
+                label="Status"
+                size="sm"
                 value={status}
-                onChange={(event) => { setStatus(event.target.value); resetPage(); }}
-              >
-                <option value="" className="bg-panel">Any status</option>
-                <option value="success" className="bg-panel">Success</option>
-                <option value="error" className="bg-panel">Error</option>
-              </select>
+                options={STATUS_OPTIONS}
+                onChange={(value) => { setStatus(value); resetPage(); }}
+              />
             </Field>
           </div>
-          <div className="min-w-[135px]">
+          <div className="min-w-[175px]">
             <Field label="Backup model" htmlFor="filter-fallback">
-              <select
+              <Select
                 id="filter-fallback"
-                className="input py-1.5 text-[12px]"
+                label="Backup model"
+                size="sm"
                 value={fallback}
-                onChange={(event) => { setFallback(event.target.value); resetPage(); }}
-              >
-                <option value="" className="bg-panel">Any</option>
-                <option value="true" className="bg-panel">Backup used</option>
-                <option value="false" className="bg-panel">First choice answered</option>
-              </select>
+                options={FALLBACK_OPTIONS}
+                onChange={(value) => { setFallback(value); resetPage(); }}
+              />
             </Field>
           </div>
-          <div className="ml-auto pb-1 font-mono text-[10px] text-faint">
-            {formatNumber(total)} matching · showing {formatNumber(rows.length)}
+          <div className="ml-auto flex items-center gap-3 pb-1">
+            {filtersActive ? (
+              <Button size="sm" variant="ghost" onClick={clearFilters}>
+                <X className="h-3 w-3" /> Clear filters
+              </Button>
+            ) : null}
+            <span className="font-mono text-[10px] text-faint">
+              {formatNumber(total)} matching · showing {formatNumber(rows.length)}
+            </span>
           </div>
         </div>
         <div className="border-t border-line/70 px-4 py-2">

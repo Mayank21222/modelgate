@@ -26,6 +26,7 @@ import { useApi } from "@/lib/use-api";
 import { errorLabel, providerLabel } from "@/lib/status";
 import {
   Badge,
+  Button,
   Card,
   CardHeader,
   EmptyState,
@@ -83,15 +84,10 @@ export default function UsagePage() {
         description="Requests, tokens, wait times, cost and grouped errors counted from request records. Nothing you or your users type is included."
         actions={
           <>
-            <Segmented options={RANGE_OPTIONS} value={range} onChange={setRange} />
-            <button
-              type="button"
-              onClick={usage.refresh}
-              className="focus-ring rounded-lg border border-line-strong/60 bg-raised/70 p-2 text-muted transition hover:text-fg"
-              aria-label="Refresh analytics"
-            >
+            <Segmented label="Time range" options={RANGE_OPTIONS} value={range} onChange={setRange} />
+            <Button size="sm" onClick={usage.refresh} aria-label="Refresh analytics" className="px-2.5">
               <RefreshCw className="h-3.5 w-3.5" />
-            </button>
+            </Button>
           </>
         }
       />

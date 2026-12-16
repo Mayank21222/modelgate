@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, X } from "lucide-react";
 
 import { cn } from "@/lib/format";
@@ -270,23 +270,42 @@ export function CopyButton({
     const timer = window.setTimeout(() => setCopied(false), 1600);
     return () => window.clearTimeout(timer);
   }, [copied]);
+  async function copy() {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+    } catch {
+      try {
+        const area = document.createElement("textarea");
+        area.value = value;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(area);
+        setCopied(ok);
+      } catch {
+        setCopied(false);
+      }
+    }
+  }
   return (
     <button
       type="button"
-      onClick={() => {
-        void navigator.clipboard
-          .writeText(value)
-          .then(() => setCopied(true))
-          .catch(() => setCopied(false));
-      }}
+      onClick={() => void copy()}
       className={cn(
-        "focus-ring inline-flex items-center gap-1 rounded-md border border-line-strong/60 bg-raised px-1.5 py-1 font-mono text-[10.5px] text-muted transition hover:text-fg",
+        "focus-ring inline-flex items-center gap-1 rounded-md border border-line-strong/60 bg-raised px-1.5 py-1 font-mono text-[10.5px] text-muted transition-[background-color,border-color,color,transform] duration-150 hover:border-accent/40 hover:bg-elevated hover:text-fg active:translate-y-px",
+        copied && "border-accent/40 bg-accent/10 text-accent",
         className,
       )}
       title={label}
+      aria-label={copied ? `${label} done` : label}
     >
       {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-      {copied ? "copied" : "copy"}
+      <span aria-live="polite">{copied ? "copied" : "copy"}</span>
     </button>
   );
 }
@@ -340,14 +359,18 @@ export function Toggle({
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className={cn(
-          "focus-ring relative h-[22px] w-[38px] shrink-0 rounded-full border transition-colors",
-          checked ? "border-accent/40 bg-accent/25" : "border-line-strong bg-elevated",
+          "focus-ring relative h-[22px] w-[38px] shrink-0 rounded-full border transition-colors duration-200",
+          checked
+            ? "border-accent/50 bg-accent/30 shadow-[0_0_12px_-4px_rgb(94_234_212/0.6)]"
+            : "border-line-strong bg-elevated hover:border-line-strong/90",
         )}
       >
         <span
           className={cn(
-            "absolute top-[2px] h-[16px] w-[16px] rounded-full transition-all",
-            checked ? "left-[18px] bg-accent" : "left-[2px] bg-faint",
+            "absolute top-[2px] h-[16px] w-[16px] rounded-full transition-all duration-200 ease-out",
+            checked
+              ? "left-[18px] bg-accent shadow-[0_0_10px_rgb(94_234_212/0.55)]"
+              : "left-[2px] bg-faint",
           )}
         />
       </button>
@@ -360,24 +383,82 @@ export function Segmented<T extends string>({
   value,
   onChange,
   className,
+  label = "Options",
 }: {
   options: { value: T; label: string }[];
   value: T;
   onChange: (value: T) => void;
   className?: string;
+  label?: string;
 }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null);
+
+  function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    const currentIndex = options.findIndex((option) => option.value === value);
+    let nextIndex = currentIndex;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (currentIndex + 1) % options.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (currentIndex - 1 + options.length) % options.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = options.length - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    const next = options[nextIndex];
+    if (!next) return;
+    onChange(next.value);
+    window.requestAnimationFrame(() => {
+      containerRef.current?.querySelectorAll<HTMLButtonElement>("[data-segment]")[nextIndex]?.focus();
+    });
+  }
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const measure = () => {
+      const buttons = container.querySelectorAll<HTMLButtonElement>("[data-segment]");
+      const target = buttons[options.findIndex((option) => option.value === value)];
+      if (!target) return;
+      setIndicator({ left: target.offsetLeft, width: target.offsetWidth });
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [options, value]);
+
   return (
-    <div className={cn("inline-flex rounded-lg border border-line-strong/60 bg-base/60 p-0.5", className)}>
+    <div
+      ref={containerRef}
+      role="group"
+      aria-label={label}
+      onKeyDown={onKeyDown}
+      className={cn(
+        "relative inline-flex rounded-lg border border-line-strong/60 bg-base/70 p-0.5",
+        className,
+      )}
+    >
+      {indicator ? (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-y-0.5 rounded-[6px] border border-accent/30 bg-accent/[0.12] shadow-[0_1px_0_rgb(255_255_255/0.06)_inset,0_0_18px_-8px_rgb(94_234_212/0.8)] transition-[left,width] duration-200 ease-out"
+          style={{ left: indicator.left, width: indicator.width }}
+        />
+      ) : null}
       {options.map((option) => (
         <button
           key={option.value}
           type="button"
+          data-segment
+          aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
           className={cn(
-            "focus-ring rounded-[6px] px-2.5 py-1 font-mono text-[10.5px] font-medium tracking-[0.04em] transition",
-            value === option.value
-              ? "bg-elevated text-fg shadow-[0_1px_0_rgb(255_255_255/0.05)_inset]"
-              : "text-faint hover:text-muted",
+            "focus-ring relative z-10 rounded-[6px] px-2.5 py-1 font-mono text-[10.5px] font-medium tracking-[0.04em] transition-colors",
+            value === option.value ? "text-accent" : "text-faint hover:bg-white/[0.03] hover:text-muted",
           )}
         >
           {option.label}
@@ -404,17 +485,45 @@ export function Modal({
   footer?: ReactNode;
   width?: string;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
+
   useEffect(() => {
     if (!open) return;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const focusFrame = window.requestAnimationFrame(() => dialogRef.current?.focus());
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab" || !dialogRef.current) return;
+      const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      if (!focusable.length) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     document.addEventListener("keydown", onKey);
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
+      window.cancelAnimationFrame(focusFrame);
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = previous;
+      previousFocus?.focus?.();
     };
   }, [open, onClose]);
 
@@ -423,18 +532,23 @@ export function Modal({
     <div className="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-6">
       <div className="absolute inset-0 bg-base/80 backdrop-blur-sm" onClick={onClose} aria-hidden />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-labelledby={titleId}
+        aria-describedby={description ? descriptionId : undefined}
+        tabIndex={-1}
         className={cn(
-          "panel fade-up relative z-10 max-h-[92vh] w-full overflow-y-auto rounded-b-none sm:rounded-xl",
+          "panel fade-up relative z-10 max-h-[92vh] w-full overflow-y-auto rounded-b-none outline-none sm:rounded-xl",
           width,
         )}
       >
         <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div>
-            <h2 className="text-[14px] font-semibold text-fg">{title}</h2>
-            {description ? <p className="mt-1 text-[12px] leading-relaxed text-faint">{description}</p> : null}
+            <h2 id={titleId} className="text-[14px] font-semibold text-fg">{title}</h2>
+            {description ? (
+              <p id={descriptionId} className="mt-1 text-[12px] leading-relaxed text-faint">{description}</p>
+            ) : null}
           </div>
           <button
             type="button"

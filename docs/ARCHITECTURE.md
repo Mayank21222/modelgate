@@ -263,18 +263,88 @@ replaced.
 | Module | Responsibility |
 | --- | --- |
 | `frontend/app/*/page.tsx` | Overview, playground, models, teams, usage, logs, settings |
+| `frontend/app/error.tsx`, `frontend/app/not-found.tsx` | Friendly recoverable error and 404 pages |
 | `frontend/app/api/playground/route.ts` | Server-only demo-key proxy, model allow-list, header forwarding |
-| `frontend/components/shell.tsx` | Navigation, global mode/service status |
-| `frontend/components/ui.tsx` | Cards, badges, modal, fields, toggles, empty states |
+| `frontend/components/shell.tsx` | Navigation, skip link, mobile drawer, global mode/service status |
+| `frontend/components/select.tsx` | Accessible listbox select rendered in a portal (icons, hints, meta badges, keyboard support, viewport clamping) |
+| `frontend/components/ui.tsx` | Cards, badges, modal with focus trap, fields, toggles, segmented control, copy button, empty states |
 | `frontend/components/charts.tsx` | Recharts traffic/token/latency/cost views |
-| `frontend/components/log-table.tsx` | Metadata table and request detail modal |
+| `frontend/components/log-table.tsx` | Metadata table (keyboard-openable rows) and request detail modal |
+| `frontend/components/admin.tsx`, `banner.tsx` | Admin login/gate session UI and live/demo/offline notices |
 | `frontend/lib/api.ts` | Typed fetch wrapper, admin session storage, error mapping |
+| `frontend/lib/use-api.ts`, `use-health.ts` | Polling fetch hook with abort handling and health polling |
 | `frontend/lib/status.ts` | Plain-language labels for routing, errors, cost sources |
 | `frontend/lib/format.ts` | Number, currency, date and latency formatting |
 
 The UI reads from the public API. Admin mutations send a bearer token only when
 an operator signs in. The playground is the only path that uses a server-held
 gateway key.
+
+### 5.2.1 Dashboard request flow (LLD)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Browser UI
+    participant P as Next.js page
+    participant R as /api/playground route
+    participant A as FastAPI
+    participant L as LiteLLM
+
+    U->>P: open dashboard page
+    P->>A: public read APIs (overview, logs, models, teams, usage, settings)
+    A-->>P: JSON (no prompts or secrets)
+    U->>P: edit prompt, choose model, press Send
+    P->>R: POST same-origin JSON (model allow-list checked)
+    R->>A: POST /v1/chat/completions + server-held demo key
+    A->>A: auth, allow-list, Redis bucket, budget, quota
+    A->>L: live call (or build labelled demo reply)
+    L-->>A: completion + usage + fallback headers
+    A-->>R: JSON or SSE stream + X-ModelGate-* headers
+    R-->>P: stream/JSON (demo key never reaches browser)
+    P-->>U: reply, latency, tokens, cost, routing timeline
+```
+
+### 5.2.2 UI/UX design system and interaction rules
+
+**Design tokens** live in `frontend/app/globals.css`: a dark palette (`base`,
+`panel`, `raised`, `elevated`, `line`, `line-strong`, text `fg`/`muted`/`faint`)
+plus semantic accents (`accent` teal, `info`, `warn`, `danger`, `violet`), Inter
+for prose and JetBrains Mono for IDs, metrics and controls, a subtle grid and
+radial background, shared `.panel`, `.input`, `.btn` and `.label-mono` classes.
+
+**Component rules**
+
+| Component | States and behaviour |
+| --- | --- |
+| `Button` | `primary`, `ghost`, `danger`, `bare`; `md`/`sm`; hover lift, icon scale, active press, disabled fade, visible focus ring. |
+| `Select` | Closed trigger shows icon box, label, optional meta badge and rotating chevron. Open menu renders in a portal with a heading (label + option count), accent top line, slide-in animation, option rows with icon, hint, badge, left accent bar for the saved option and a round check mark. Keyboard: Enter/Space/Arrow opens; Up/Down/Home/End moves; Enter/Space selects; Escape closes and restores focus; Tab closes. Outside click and scroll/resize repositioning handled. Menu flips above when space is short and width is clamped to the viewport. |
+| `Modal` | Focus moves into the dialog, Tab/Shift+Tab are trapped, dialog is labelled by title/description, Escape closes, focus returns to the trigger, background scroll is locked. |
+| `Segmented` | Accent-tinted moving pill with soft glow, `aria-pressed`, arrow/Home/End keyboard navigation. |
+| `Toggle` | Switch role, checked state, glow when on, disabled clarity. |
+| `CopyButton` | Async clipboard with `execCommand` fallback, copied state and `aria-live`. |
+| Lists/tables | Metadata rows are focusable when clickable and open details with Enter/Space. Empty, loading and error states are separate. |
+
+**UX flows**
+
+1. **Playground:** Reset clears the conversation, stops any stream and restores
+the sample system prompt and user prompt. The empty response state offers
+Restore the sample prompt. While running, the request controls and send button
+disable and streaming text appears live.
+2. **Logs:** Team, Model, Status and Backup selects filter on the server and
+reset pagination; Clear filters appears only when a filter is active.
+3. **Mobile navigation:** below the `lg` breakpoint the sidebar becomes a drawer;
+Escape or the overlay closes it, and the close button has reserved header space
+so it never overlaps the version badge.
+4. **Failure states:** API-unreachable banner with the attempted URL and retry,
+page-level error boundary with retry, custom 404, and skeletons while loading.
+5. **Accessibility:** skip link to `#main-content`, `aria-current` on the active
+nav item, `aria-expanded`/`aria-controls` on nav and selects, `focus-visible`
+outlines, semantic landmarks (`aside`, `nav`, `main`, `table`) and reduced-motion
+support that disables animations and transitions.
+
+Remaining UX limitations: one dark theme only, no translation layer and no
+visual-regression snapshot baseline.
 
 ### 5.3 Data model
 
@@ -543,6 +613,7 @@ Changing an environment variable requires recreating the affected container
 | Frontend | TypeScript, `next build` | types, production build |
 | CI | GitHub Actions | backend tests/lint, frontend typecheck/build, API container build |
 | Scripted proof | `scripts/demo.py` | normal call, simulated fallback, 429, 402 and metrics against a running API |
+| Browser UI smoke | `scripts/ui-smoke.mjs` | 40 headless-Chrome checks: all pages, skip links, desktop/mobile overflow, dropdown mouse/keyboard, Clear filters, modal focus, Reset flow, mobile nav, console errors; also run against the Vercel URL |
 | Screenshots | `scripts/capture-screenshots.mjs` | headless-Chrome captures, checked in so they can be regenerated |
 | Manual stack | Docker Compose | health, 401/403/429, traces in Jaeger, Prometheus scrape, Grafana panels, live Gemini round trip |
 
@@ -561,10 +632,12 @@ default.
 - `create_all` instead of Alembic; acceptable for a reference, not for long-lived
   schema evolution.
 - Analytics aggregate in Python; move to SQL/materialized views at high volume.
-- Screenshots are regenerated by a checked-in script, but there is no Playwright
-  browser suite, load test or chaos test.
-- CI does not call a real provider or a real Redis; those remain opt-in local
-  tests.
+- Browser behaviour is checked by a headless-Chrome smoke script, but there is
+  no full Playwright suite, visual regression baseline, load test or chaos test.
+- CI does not call a real provider, run a real Redis or launch a browser; those
+  remain local/opt-in checks.
+- The dashboard has a single dark theme and no translation layer.
 - A public deployment needs a persistent Docker host plus managed Postgres and
   Redis. Vercel alone cannot run the gateway; hosting plans and payment methods
-  are an operational prerequisite, not something the code can bypass.
+  are an operational prerequisite, not something the code can bypass. The
+  current public dashboard is verified against the local tunnel bridge.

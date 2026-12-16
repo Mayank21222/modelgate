@@ -93,7 +93,7 @@ export function AdminLoginCard({
         {submitting ? "Signing in…" : "Unlock admin"}
         <KeyRound className="h-3.5 w-3.5" />
       </Button>
-      {error ? <p className="w-full text-[11.5px] text-danger">{error}</p> : null}
+      {error ? <p role="alert" className="w-full text-[11.5px] text-danger">{error}</p> : null}
     </form>
   );
 }
@@ -171,8 +171,7 @@ export function AdminGate({
       <div className="px-4 py-3.5">
         <AdminLoginCard onLogin={onLogin} compact />
         <p className="mt-2 font-mono text-[10px] text-faint/80">
-          Local default: see <span className="text-muted">ADMIN_PASSWORD</span> in your root{" "}
-          <span className="text-muted">.env</span>. It is never exposed by the API.
+          Admin access is checked on the server. The password is never sent to the browser or returned by the API.
         </p>
       </div>
     </div>

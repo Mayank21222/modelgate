@@ -5,9 +5,7 @@ import Link from "next/link";
 import {
   Activity,
   ArrowUpRight,
-  Check,
   CircleCheck,
-  Copy,
   Database,
   ExternalLink,
   Gauge,
@@ -43,7 +41,6 @@ export default function SettingsPage() {
   const settings = useApi<PublicSettings>((signal) => api("/api/settings", { signal }), [], { intervalMs: 30_000 });
   const health = useApi<Health>((signal) => api("/api/health", { signal }), [], { intervalMs: 20_000 });
   const admin = useAdminSession();
-  const [copied, setCopied] = useState(false);
 
   const data = settings.data;
 
@@ -54,12 +51,6 @@ export default function SettingsPage() {
     "model": "modelgate-fast",
     "messages": [{"role": "user", "content": "Hello gateway"}]
   }'`;
-
-  async function copyCurl() {
-    await navigator.clipboard.writeText(curl);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  }
 
   const checkTone = (ok: boolean) => (ok ? "accent" : "danger");
 
@@ -233,8 +224,7 @@ export default function SettingsPage() {
                 </p>
                 <AdminLoginCard onLogin={admin.login} />
                 <p className="mt-2 font-mono text-[10px] text-faint">
-                  LOCAL DEFAULT: SEE <span className="text-muted">ADMIN_PASSWORD</span> IN THE ROOT{" "}
-                  <span className="text-muted">.env</span>
+                  ACCESS IS CHECKED ON THE SERVER · THE SESSION EXPIRES AUTOMATICALLY
                 </p>
               </div>
             )}
@@ -281,16 +271,7 @@ export default function SettingsPage() {
             title="Quickstart"
             subtitle="Use any OpenAI-style client with a team key"
             icon={<KeyRound className="h-4 w-4" />}
-            action={
-              <button
-                type="button"
-                onClick={() => void copyCurl()}
-                className="focus-ring inline-flex items-center gap-1 rounded border border-line-strong/60 px-1.5 py-1 font-mono text-[10px] text-muted hover:text-fg"
-              >
-                {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-                {copied ? "copied" : "copy"}
-              </button>
-            }
+            action={<CopyButton value={curl} />}
           />
           <pre className="overflow-x-auto px-4 py-3 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-muted">
             {curl}

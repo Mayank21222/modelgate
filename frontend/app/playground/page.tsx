@@ -3,11 +3,10 @@
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  ArrowRight,
-  Check,
   CircleX,
   Coins,
   Copy,
+  Cpu,
   GitBranch,
   Layers,
   Play,
@@ -16,7 +15,6 @@ import {
   ShieldCheck,
   Sparkles,
   SquareTerminal,
-  TriangleAlert,
   Zap,
 } from "lucide-react";
 
@@ -26,12 +24,17 @@ import {
   formatCurrency,
   formatLatency,
   formatNumber,
-  relativeTime,
 } from "@/lib/format";
 import { costSourceLabel, modelLabel, providerLabel, stageLabel } from "@/lib/status";
 import { useApi } from "@/lib/use-api";
-import { Badge, Button, Card, CardHeader, CopyButton, EmptyState, Field, ModeBadge, PageHeader, Segmented, Skeleton, Toggle } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, CopyButton, EmptyState, Field, ModeBadge, PageHeader, Toggle } from "@/components/ui";
+import { Select, type SelectOption } from "@/components/select";
 import { DemoBanner, InfoNote } from "@/components/banner";
+
+const SAMPLE_PROMPT =
+  "Explain why an LLM gateway should enforce rate limits and budgets before calling the provider.";
+const SAMPLE_SYSTEM =
+  "You are a concise assistant embedded in a gateway demo. Answer in at most three sentences.";
 
 const MODELS = [
   { value: "modelgate-fast", label: "modelgate-fast" },
@@ -145,12 +148,8 @@ export default function PlaygroundPage() {
   const settings = useApi<PublicSettings>((signal) => api("/api/settings", { signal }), []);
 
   const [model, setModel] = useState("modelgate-fast");
-  const [system, setSystem] = useState(
-    "You are a concise assistant embedded in a gateway demo. Answer in at most three sentences.",
-  );
-  const [input, setInput] = useState(
-    "Explain why an LLM gateway should enforce rate limits and budgets before calling the provider.",
-  );
+  const [system, setSystem] = useState(SAMPLE_SYSTEM);
+  const [input, setInput] = useState(SAMPLE_PROMPT);
   const [temperature, setTemperature] = useState(0.4);
   const [maxTokens, setMaxTokens] = useState(512);
   const [stream, setStream] = useState(true);
@@ -160,7 +159,6 @@ export default function PlaygroundPage() {
   const [error, setError] = useState<{ message: string; code?: string; requestId?: string } | null>(null);
   const [running, setRunning] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
-  const [copied, setCopied] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const selectedMeta = useMemo(
@@ -168,6 +166,24 @@ export default function PlaygroundPage() {
     [models.data, model],
   );
   const isSimulation = selectedMeta?.is_simulation ?? model === "modelgate-sim-fail";
+
+  const modelOptions = useMemo<SelectOption<string>[]>(() => {
+    const list = models.data?.models;
+    if (list?.length) {
+      return list.map((entry) => ({
+        value: entry.alias,
+        label: entry.alias,
+        hint: entry.description,
+        meta: entry.is_simulation ? "TEST" : undefined,
+        icon: <Cpu className="h-3.5 w-3.5" />,
+      }));
+    }
+    return MODELS.map((option) => ({
+      value: option.value,
+      label: option.label,
+      icon: <Cpu className="h-3.5 w-3.5" />,
+    }));
+  }, [models.data]);
 
   const messages = useMemo(() => {
     const list: { role: string; content: string }[] = [];
@@ -357,7 +373,13 @@ export default function PlaygroundPage() {
     setStreamingText("");
     setError(null);
     setRunning(false);
-    setInput("");
+    setSystem(SAMPLE_SYSTEM);
+    setInput(SAMPLE_PROMPT);
+  }
+
+  function restoreSample() {
+    setInput(SAMPLE_PROMPT);
+    window.requestAnimationFrame(() => document.getElementById("playground-input")?.focus());
   }
 
   function tryFallback() {
@@ -365,12 +387,6 @@ export default function PlaygroundPage() {
     setStream(false);
     setTurns([]);
     setInput("Trigger the simulated outage and show the backup path.");
-  }
-
-  async function copyCurl() {
-    await navigator.clipboard.writeText(curl);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
   }
 
   const meta = result?.meta;
@@ -420,20 +436,18 @@ export default function PlaygroundPage() {
             <div className="space-y-3.5 px-4 py-4">
               <Field
                 label="Model"
+                htmlFor="playground-model"
                 hint={selectedMeta?.description ?? "Model names are looked up on the server, never hardcoded in the browser."}
               >
-                <select
+                <Select
+                  id="playground-model"
+                  label="Model"
+                  menuWidth={300}
                   value={model}
-                  onChange={(event) => setModel(event.target.value)}
-                  className="input appearance-none font-mono text-[12px]"
+                  options={modelOptions}
+                  onChange={setModel}
                   disabled={running}
-                >
-                  {MODELS.map((option) => (
-                    <option key={option.value} value={option.value} className="bg-panel">
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+                />
               </Field>
 
               {isSimulation ? (
@@ -455,8 +469,9 @@ export default function PlaygroundPage() {
               </Field>
 
               <div className="grid grid-cols-2 gap-3">
-                <Field label={`Creativity · ${temperature.toFixed(2)}`}>
+                <Field label={`Creativity · ${temperature.toFixed(2)}`} htmlFor="playground-temperature">
                   <input
+                    id="playground-temperature"
                     type="range"
                     min={0}
                     max={2}
@@ -467,8 +482,9 @@ export default function PlaygroundPage() {
                     disabled={running}
                   />
                 </Field>
-                <Field label="Max reply tokens">
+                <Field label="Max reply tokens" htmlFor="playground-tokens">
                   <input
+                    id="playground-tokens"
                     type="number"
                     min={1}
                     max={8192}
@@ -552,16 +568,7 @@ export default function PlaygroundPage() {
               title="Same request with curl"
               subtitle="Use your own team key from Teams & keys"
               icon={<Copy className="h-4 w-4" />}
-              action={
-                <button
-                  type="button"
-                  onClick={() => void copyCurl()}
-                  className="focus-ring inline-flex items-center gap-1 rounded border border-line-strong/60 px-1.5 py-1 font-mono text-[10px] text-muted hover:text-fg"
-                >
-                  {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-                  {copied ? "copied" : "copy"}
-                </button>
-              }
+              action={<CopyButton value={curl} />}
             />
             <pre className="max-h-[260px] overflow-auto px-4 py-3 font-mono text-[10.5px] leading-relaxed whitespace-pre text-muted">
               {curl}
@@ -617,8 +624,8 @@ export default function PlaygroundPage() {
                 title="No request sent yet"
                 description="Send the prompt on the left. You will see the labelled reply, usage, request ID, trace ID and routing timeline."
                 action={
-                  <Button size="sm" variant="ghost" onClick={() => void send()} disabled={!input.trim()}>
-                    <Play className="h-3 w-3" /> Use the sample prompt
+                  <Button size="sm" variant="ghost" onClick={restoreSample}>
+                    <RotateCcw className="h-3 w-3" /> Restore the sample prompt
                   </Button>
                 }
               />
