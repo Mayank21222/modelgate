@@ -1,0 +1,154 @@
+# Testing and verification
+
+This project is verified locally and in GitHub Actions. No public deployment is
+claimed; every claim below was produced by running the commands and the Docker
+stack on this machine.
+
+## 1. Run the automated suites
+
+```bash
+# Backend
+cd backend
+.venv/bin/pytest -q
+# 36 passed, 2 skipped
+
+.venv/bin/ruff check app tests
+.venv/bin/ruff format --check app tests
+# All checks passed! / 30 files already formatted
+
+# Frontend
+cd ../frontend
+npm run typecheck
+npm run build
+# compiled successfully; type check passed
+```
+
+The two skips are opt-in and require real infrastructure:
+
+```bash
+# Real Gemini call using the configured key
+RUN_LIVE_GEMINI_TESTS=1 .venv/bin/pytest -q tests/test_live_gemini.py
+
+# Real Redis token bucket (not fakeredis)
+REDIS_URL=redis://localhost:6379/0 .venv/bin/pytest -q -m integration
+```
+
+## 2. What the tests cover
+
+| File | Tests | Focus |
+| --- | --- | --- |
+| `tests/test_gateway_demo.py` | 12 | Demo replies, auth, allow-lists, rate limits, daily caps, input validation, `/v1/models` |
+| `tests/test_gateway_live.py` | 9 | Live path with a mocked LiteLLM (`respx`): served model, fallback headers, provider cost, local price table, 429 `Retry-After`, streaming usage, timeouts, unavailability |
+| `tests/test_admin.py` | 8 | Admin login, throttling, JWT scope, team/key mutations, audit, pruning |
+| `tests/test_contracts.py` | 3 | Public payload contracts: provider labels, privacy flags, honest single-provider routing note, cost methodology |
+| `tests/test_config.py` | 2 | Platform database URL normalization (`postgres://` → `postgresql+asyncpg://`) |
+| `tests/test_live_gemini.py` | 1 (+1 skip) | Opt-in real Gemini round trip |
+| `tests/test_redis_integration.py` | 1 (+1 skip) | Opt-in real Redis Lua token bucket |
+
+Backend tests use SQLite and `fakeredis`, so they are deterministic and need no
+provider key or running stack.
+
+The suite deliberately locks in promises that are easy to drift:
+
+- `cost_source` is one of `litellm`, `local_table`, `demo`, `none`.
+- A provider `429` keeps `Retry-After` on the public response.
+- Public model payloads label every model `Google Gemini` and describe the
+  fallback as model-level, not multi-vendor.
+- Public settings state that prompts and completions are not stored.
+
+## 3. Scripted end-to-end proof
+
+`scripts/demo.py` exercises the real running API with the standard library only:
+
+```bash
+./scripts/demo.py
+# or: API_URL=https://<api-host> ./scripts/demo.py
+```
+
+It checks:
+
+1. a normal completion,
+2. a simulated primary failure answered by the backup model,
+3. a concurrent burst that trips the Redis token bucket (`429` + `Retry-After`),
+4. a zero-budget team that is rejected with `402`,
+5. the Prometheus series that recorded the traffic.
+
+Without `ADMIN_PASSWORD` it skips the budget check. It never prints a secret.
+
+## 4. CI
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+
+- backend: install pinned dev requirements, `ruff check`, `ruff format --check`, `pytest`
+- frontend: `npm ci`, `npm run typecheck`, `npm run build`
+- container: build `backend/Dockerfile`
+
+CI does not call Gemini or a real Redis; those remain opt-in local tests.
+
+## 5. Manual stack verification
+
+Start the stack and wait for health:
+
+```bash
+docker compose up -d
+curl -s localhost:8000/health/ready
+# {"status":"ready", ...}
+```
+
+Checklist and observed results (live mode, 2026-12-16):
+
+| Check | Command / action | Observed |
+| --- | --- | --- |
+| Health | `curl localhost:8000/api/health` | `200`, database `ok`, limits `connected`, model service `reachable`, Gemini key `configured` |
+| Auth rejects unknown keys | `POST /v1/chat/completions` with `Bearer sk-mg-invalid` | `401 invalid_api_key` |
+| Model allow-list | request a model outside the team list | `403 model_forbidden` |
+| Rate limit | burst above 10 req/min for the demo tenant | `429` with `Retry-After` and `X-RateLimit-*` headers |
+| Real completion | `modelgate-fast` | `200`, `provider=google`, `served_model=gemini/gemini-2.5-flash`, `cost_source=litellm` |
+| Backup path | `modelgate-sim-fail` | `200`, `fallback=true`, `fallback_to=modelgate-fast`, provider cost recorded |
+| Streaming | `modelgate-fallback` with `stream=true` | SSE chunks from `gemini/gemini-3.5-flash`, usage in final chunk and headers |
+| Dashboard playground | `POST localhost:3000/api/playground` | `200`; demo key stays server-side |
+| Privacy | inspect request records | no prompt or completion text; metadata only |
+| Metrics | `curl localhost:8000/metrics` | request, token, latency, cost and rejection series |
+| Traces | Jaeger UI `:16686` | gateway span with a LiteLLM child span |
+| Logs and budgets | dashboard pages | rows appear immediately; daily caps and budget reflect live spend |
+
+Provider limits observed during verification: `gemini-3.1-pro-preview` returned
+`429` from Google on that account, so LiteLLM retried and fell back to
+`modelgate-fast`. This is shown in the UI rather than hidden.
+
+## 6. Screenshot evidence
+
+Screenshots are captured from the running stack with headless Chrome (no new
+dependency or account). They live in `docs/screenshots/`:
+
+| File | What it shows |
+| --- | --- |
+| `overview.png` | Live mode, traffic, spend, model health, request flow |
+| `playground-response.png` | Real Gemini reply with provider, tokens, estimated cost and routing timeline |
+| `playground-fallback.png` | Simulated outage answered by the backup model |
+| `models.png` | Model names, underlying deployments, backup paths, retry policy |
+| `teams-admin.png` | Admin-unlocked team and limit management |
+| `teams.png` | Read-only team view without an admin session |
+| `usage.png` | Requests, tokens, wait time, cost and grouped errors |
+| `logs.png` | Request records with no message text |
+| `logs-detail.png` | Metadata detail for one request |
+| `settings.png` | Health checks, privacy guarantees, server reference |
+| `grafana.png` | Provisioned Grafana dashboard |
+
+Screenshots can lag a UI change. Regenerate them with the checked-in script:
+
+```bash
+docker compose up -d --build frontend
+./scripts/capture-screenshots.mjs
+# optional overrides: BASE_URL, API_URL, ADMIN_PASSWORD, CHROME_PATH, OUT_DIR
+```
+
+## 7. Known gaps
+
+- No load test, chaos test, Playwright browser suite or coverage threshold.
+- Live-provider and real-Redis tests are opt-in; they are not part of the
+  default 36-test run.
+- Screenshot capture is a browser automation script, but CI does not run it.
+- Public deployment requires a backend host and payment/plan approval; see
+  `docs/DEPLOYMENT.md`.
+- Token counts in demo mode come from a local estimator and are approximate.

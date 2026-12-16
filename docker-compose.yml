@@ -1,0 +1,190 @@
+name: modelgate
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-modelgate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-modelgate}
+      POSTGRES_DB: ${POSTGRES_DB:-modelgate}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-modelgate} -d ${POSTGRES_DB:-modelgate}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  litellm:
+    image: ghcr.io/berriai/litellm:v1.113.4
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "1"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-litellm-master-local}
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_PRIMARY_DEPLOYMENT: ${GEMINI_PRIMARY_DEPLOYMENT:-gemini/gemini-2.5-flash}
+      GEMINI_FALLBACK_DEPLOYMENT: ${GEMINI_FALLBACK_DEPLOYMENT:-gemini/gemini-3.5-flash}
+      GEMINI_PRO_DEPLOYMENT: ${GEMINI_PRO_DEPLOYMENT:-gemini/gemini-3.1-pro-preview}
+    volumes:
+      - ./infra/litellm/config.yaml:/app/config.yaml:ro
+    ports:
+      - "4000:4000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=2).status == 200 else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./backend
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      GATEWAY_MODE: ${GATEWAY_MODE:-auto}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-modelgate}:${POSTGRES_PASSWORD:-modelgate}@postgres:5432/${POSTGRES_DB:-modelgate}
+      REDIS_URL: redis://redis:6379/0
+      LITELLM_BASE_URL: http://litellm:4000
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-litellm-master-local}
+      LITELLM_TIMEOUT_SECONDS: ${LITELLM_TIMEOUT_SECONDS:-45}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_PRIMARY_DEPLOYMENT: ${GEMINI_PRIMARY_DEPLOYMENT:-gemini/gemini-2.5-flash}
+      GEMINI_FALLBACK_DEPLOYMENT: ${GEMINI_FALLBACK_DEPLOYMENT:-gemini/gemini-3.5-flash}
+      GEMINI_PRO_DEPLOYMENT: ${GEMINI_PRO_DEPLOYMENT:-gemini/gemini-3.1-pro-preview}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-modelgate-admin}
+      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:-local-jwt-secret-change-before-deploying-32b}
+      DEMO_TEAM_KEY: ${DEMO_TEAM_KEY:-sk-mg-demo-local-only-7f5c1c}
+      DEMO_RPM_LIMIT: ${DEMO_RPM_LIMIT:-10}
+      DEMO_BURST_LIMIT: ${DEMO_BURST_LIMIT:-5}
+      DEMO_DAILY_REQUESTS: ${DEMO_DAILY_REQUESTS:-200}
+      DEMO_DAILY_TOKENS: ${DEMO_DAILY_TOKENS:-50000}
+      DEMO_BUDGET_USD: ${DEMO_BUDGET_USD:-1.0}
+      DEMO_MAX_OUTPUT_TOKENS: ${DEMO_MAX_OUTPUT_TOKENS:-512}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-30}
+      METRICS_ENABLED: "true"
+      OTEL_ENABLED: "true"
+      OTEL_SERVICE_NAME: modelgate-api
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_TRACES_SAMPLER_RATIO: ${OTEL_TRACES_SAMPLER_RATIO:-1.0}
+      PUBLIC_API_DOCS_URL: http://localhost:8000/docs
+      PUBLIC_GRAFANA_URL: http://localhost:3001
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      litellm:
+        condition: service_started
+      otel-collector:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=2).status == 200 else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.115.1
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./infra/otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "8889:8889"
+    depends_on:
+      - jaeger
+    restart: unless-stopped
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4319:4317"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=15d"
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+      - jaeger
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      MODELGATE_API_URL: http://api:8000
+      MODELGATE_DEMO_KEY: ${DEMO_TEAM_KEY:-sk-mg-demo-local-only-7f5c1c}
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  promdata:
+  grafanadata:

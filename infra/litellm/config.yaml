@@ -1,0 +1,66 @@
+# LiteLLM proxy configuration — the gateway engine.
+#
+# What LiteLLM owns here:
+#   - OpenAI-compatible /v1/chat/completions
+#   - Gemini provider translation (`gemini/` prefix, GEMINI_API_KEY)
+#   - retries, timeouts, cooldowns and model-group fallbacks
+#   - normalized provider errors and response headers
+#
+# What ModelGate owns:
+#   - public gateway keys, teams, Redis token buckets, budgets
+#   - request metadata, analytics, dashboard, demo mode
+#
+# Model names are environment-driven so the dashboard copy and the proxy do not
+# hardcode a provider version. Docker Compose supplies defaults.
+
+model_list:
+  - model_name: modelgate-fast
+    litellm_params:
+      model: os.environ/GEMINI_PRIMARY_DEPLOYMENT
+      api_key: os.environ/GEMINI_API_KEY
+    model_info:
+      description: "Primary Gemini Flash deployment"
+
+  - model_name: modelgate-fallback
+    litellm_params:
+      model: os.environ/GEMINI_FALLBACK_DEPLOYMENT
+      api_key: os.environ/GEMINI_API_KEY
+    model_info:
+      description: "Secondary Gemini deployment used as a model-level fallback"
+
+  - model_name: modelgate-pro
+    litellm_params:
+      model: os.environ/GEMINI_PRO_DEPLOYMENT
+      api_key: os.environ/GEMINI_API_KEY
+    model_info:
+      description: "Higher-reasoning Gemini route"
+
+  # Deliberately invalid deployment. It lets a recruiter trigger LiteLLM's real
+  # fallback path without burning a real provider quota. Never a production route.
+  - model_name: modelgate-sim-fail
+    litellm_params:
+      model: gemini/modelgate-simulated-outage
+      api_key: os.environ/GEMINI_API_KEY
+    model_info:
+      description: "SIMULATION ONLY — invalid model used to demonstrate fallback"
+
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 1
+  timeout: 30
+  allowed_fails: 2
+  cooldown_time: 30
+  fallbacks:
+    - modelgate-fast: ["modelgate-fallback"]
+    - modelgate-pro: ["modelgate-fast", "modelgate-fallback"]
+    - modelgate-sim-fail: ["modelgate-fast"]
+
+litellm_settings:
+  drop_params: true
+  request_timeout: 30
+  set_verbose: false
+  callbacks: ["prometheus"]
+  require_auth_for_metrics_endpoint: false
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

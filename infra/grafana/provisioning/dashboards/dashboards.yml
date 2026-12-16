@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: ModelGate
+    orgId: 1
+    folder: ModelGate
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

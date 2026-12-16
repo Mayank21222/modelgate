@@ -1,0 +1,750 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from redis.exceptions import RedisError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..budgets import evaluate_quotas
+from ..config import Settings
+from ..deps import (
+    AuthContext,
+    get_auth_context,
+    get_limiter,
+    get_litellm,
+    get_session,
+    team_allowed_models,
+)
+from ..gateway_helpers import (
+    build_routing,
+    demo_content,
+    elapsed_ms,
+    error_response,
+    estimate_tokens,
+    meta_headers,
+    model_error,
+    persist_log,
+    provider_label,
+    resolve_cost,
+    team_model_error,
+    upstream_payload,
+)
+from ..litellm_client import GatewayError, LiteLLMClient, parse_upstream_meta
+from ..model_registry import ModelSpec
+from ..models import Team, utcnow
+from ..observability import gateway_active_requests, gateway_rejections_total
+from ..rate_limit import TokenBucketLimiter
+from ..schemas import ChatCompletionRequest
+
+router = APIRouter(tags=["gateway"])
+logger = logging.getLogger(__name__)
+
+
+def _rate_headers(result) -> dict[str, str]:
+    return {
+        "X-RateLimit-Limit": str(result.capacity),
+        "X-RateLimit-Remaining": str(max(0, int(result.remaining))),
+        "X-RateLimit-Reset": str(max(1, result.retry_after)),
+        "X-RateLimit-Policy": f"{result.rpm};w=60",
+    }
+
+
+async def _reject(
+    *,
+    session: AsyncSession,
+    request: Request,
+    auth: AuthContext,
+    spec: ModelSpec,
+    error: GatewayError,
+    mode: str,
+    headers: dict[str, str] | None = None,
+    stream: bool = False,
+) -> JSONResponse:
+    request_id = request.state.request_id
+    gateway_rejections_total.labels(reason=error.category).inc()
+    await persist_log(
+        session,
+        request_id=request_id,
+        trace_id=getattr(request.state, "trace_id", None),
+        team_id=auth.team.id,
+        api_key_id=auth.api_key.id,
+        requested_model=spec.alias,
+        served_model=None,
+        provider="google" if spec.deployment.startswith("gemini/") else spec.provider,
+        input_tokens=0,
+        output_tokens=0,
+        latency_ms=elapsed_ms(request),
+        cost_usd=0.0,
+        cost_source="none",
+        status="error",
+        http_status=error.status_code,
+        error_category=error.category,
+        error_message=error.message,
+        fallback_used=False,
+        fallback_from=None,
+        fallback_to=None,
+        stream=stream,
+        mode=mode,
+        client="api",
+    )
+    return error_response(error, request_id, headers=headers)
+
+
+def _demo_meta(
+    *,
+    request_id: str,
+    trace_id: str | None,
+    team: Team,
+    spec: ModelSpec,
+    registry: dict[str, ModelSpec],
+    fallback_used: bool,
+    rate_remaining: float | None,
+    budget: dict | None,
+) -> dict:
+    fallback_to = spec.fallbacks[0] if fallback_used and spec.fallbacks else None
+    served_alias = fallback_to or spec.alias
+    served_spec = registry.get(served_alias, spec)
+    return {
+        "request_id": request_id,
+        "trace_id": trace_id,
+        "mode": "demo",
+        "demo": True,
+        "notice": "Simulated reply. No Gemini request was made.",
+        "team": {"id": team.id, "name": team.name, "slug": team.slug},
+        "requested_model": spec.alias,
+        "served_model": served_spec.deployment,
+        "served_alias": served_alias,
+        "provider": "demo",
+        "fallback": {
+            "used": fallback_used,
+            "from": spec.alias if fallback_used else None,
+            "to": fallback_to,
+            "reason": "simulated_outage" if fallback_used else None,
+        },
+        "routing": build_routing(
+            mode="demo",
+            team=team,
+            spec=spec,
+            auth_key_prefix="demo",
+            rate_remaining=rate_remaining,
+            budget=budget,
+            served_model=served_spec.deployment,
+            fallback_used=fallback_used,
+            fallback_to=fallback_to,
+        ),
+        "budget": budget,
+    }
+
+
+@router.post("/v1/chat/completions")
+async def chat_completions(
+    payload: ChatCompletionRequest,
+    request: Request,
+    auth: AuthContext = Depends(get_auth_context),
+    session: AsyncSession = Depends(get_session),
+    limiter: TokenBucketLimiter = Depends(get_limiter),
+    litellm: LiteLLMClient = Depends(get_litellm),
+):
+    settings: Settings = request.app.state.settings
+    registry: dict[str, ModelSpec] = request.app.state.registry
+    request_id: str = request.state.request_id
+    trace_id: str | None = getattr(request.state, "trace_id", None)
+    mode = settings.effective_mode
+    team = auth.team
+    start = time.perf_counter()
+    client_label = (request.headers.get("x-modelgate-client") or "api")[:40]
+    gateway_active_requests.inc()
+
+    spec = registry.get(payload.model)
+    if spec is None:
+        gateway_active_requests.dec()
+        return await _reject(
+            session=session,
+            request=request,
+            auth=auth,
+            spec=ModelSpec(
+                alias=payload.model, deployment="unknown/unknown", display_name="", description=""
+            ),
+            error=model_error(payload.model),
+            mode=mode,
+            stream=payload.stream,
+        )
+    if spec.alias not in team_allowed_models(team, registry):
+        gateway_active_requests.dec()
+        return await _reject(
+            session=session,
+            request=request,
+            auth=auth,
+            spec=spec,
+            error=team_model_error(spec.alias),
+            mode=mode,
+            stream=payload.stream,
+        )
+
+    # --- Distributed rate limit (Redis token bucket) ----------------------
+    try:
+        rate = await limiter.consume(
+            scope=f"team:{team.id}:requests",
+            capacity=team.burst_limit,
+            rpm=team.rpm_limit,
+        )
+    except RedisError:
+        gateway_active_requests.dec()
+        return await _reject(
+            session=session,
+            request=request,
+            auth=auth,
+            spec=spec,
+            error=GatewayError(
+                status_code=503,
+                category="rate_limiter_unavailable",
+                code="rate_limiter_unavailable",
+                message=(
+                    "Request limits are temporarily unavailable, so requests are paused "
+                    "for safety. Ask an operator to check the shared limit store."
+                ),
+            ),
+            mode=mode,
+            stream=payload.stream,
+        )
+    rate_headers = _rate_headers(rate)
+    if not rate.allowed:
+        gateway_active_requests.dec()
+        return await _reject(
+            session=session,
+            request=request,
+            auth=auth,
+            spec=spec,
+            error=GatewayError(
+                status_code=429,
+                category="rate_limit",
+                code="rate_limit_exceeded",
+                message=(
+                    f"Rate limit exceeded for team '{team.name}'. "
+                    f"Bucket refills at {team.rpm_limit} requests/minute."
+                ),
+                retry_after=max(1, rate.retry_after),
+            ),
+            mode=mode,
+            headers=rate_headers,
+            stream=payload.stream,
+        )
+
+    # --- Budget and daily quotas ------------------------------------------
+    decision = await evaluate_quotas(session, team, utcnow())
+    if not decision.allowed:
+        status = 402 if decision.reason == "budget_exceeded" else 429
+        gateway_active_requests.dec()
+        return await _reject(
+            session=session,
+            request=request,
+            auth=auth,
+            spec=spec,
+            error=GatewayError(
+                status_code=status,
+                category=decision.reason or "quota_exceeded",
+                code=decision.reason or "quota_exceeded",
+                message=decision.detail or "Quota exceeded.",
+            ),
+            mode=mode,
+            headers=rate_headers,
+            stream=payload.stream,
+        )
+    budget = decision.snapshot.to_dict() if decision.snapshot else None
+
+    if mode == "demo":
+        return await _demo_completion(
+            payload=payload,
+            request=request,
+            session=session,
+            settings=settings,
+            auth=auth,
+            registry=registry,
+            spec=spec,
+            request_id=request_id,
+            trace_id=trace_id,
+            start=start,
+            rate_remaining=rate.remaining,
+            rate_headers=rate_headers,
+            budget=budget,
+            client=client_label,
+        )
+
+    upstream = upstream_payload(payload, team)
+    try:
+        if payload.stream:
+            response = await litellm.open_stream(upstream, request_id)
+            return await _live_stream(
+                response=response,
+                payload=payload,
+                request=request,
+                settings=settings,
+                auth=auth,
+                spec=spec,
+                request_id=request_id,
+                trace_id=trace_id,
+                start=start,
+                rate_remaining=rate.remaining,
+                rate_headers=rate_headers,
+                budget=budget,
+                client=client_label,
+            )
+        data, upstream_headers = await litellm.chat_completion(upstream, request_id)
+    except GatewayError as error:
+        gateway_active_requests.dec()
+        return await _reject(
+            session=session,
+            request=request,
+            auth=auth,
+            spec=spec,
+            error=error,
+            mode=mode,
+            headers=rate_headers,
+            stream=payload.stream,
+        )
+
+    meta = parse_upstream_meta(upstream_headers, payload.model, spec.deployment)
+    usage = data.get("usage") or {}
+    input_tokens = int(usage.get("prompt_tokens") or 0)
+    output_tokens = int(usage.get("completion_tokens") or 0)
+    cost, cost_source = resolve_cost(spec, meta, input_tokens, output_tokens)
+    latency = max(1, int((time.perf_counter() - start) * 1000))
+    provider = provider_label(meta.provider) or (
+        "google" if spec.deployment.startswith("gemini/") else spec.provider
+    )
+    fallback_to = meta.model_group if meta.fallback_used else None
+    served_model = meta.served_model or spec.deployment
+
+    data["modelgate"] = {
+        "request_id": request_id,
+        "trace_id": trace_id,
+        "mode": "live",
+        "demo": False,
+        "team": {"id": team.id, "name": team.name, "slug": team.slug},
+        "requested_model": spec.alias,
+        "served_model": served_model,
+        "served_alias": fallback_to or spec.alias,
+        "provider": provider,
+        "fallback": {
+            "used": meta.fallback_used,
+            "from": spec.alias if meta.fallback_used else None,
+            "to": fallback_to,
+            "reason": meta.fallback_reason,
+            "attempts": meta.fallback_count,
+        },
+        "usage": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+            "cost_usd": cost,
+            "cost_source": cost_source,
+        },
+        "latency_ms": latency,
+        "litellm_call_id": meta.litellm_call_id,
+        "routing": build_routing(
+            mode="live",
+            team=team,
+            spec=spec,
+            auth_key_prefix=auth.key_prefix,
+            rate_remaining=rate.remaining,
+            budget=budget,
+            served_model=served_model,
+            fallback_used=meta.fallback_used,
+            fallback_to=fallback_to,
+        ),
+        "budget": budget,
+    }
+    await persist_log(
+        session,
+        request_id=request_id,
+        trace_id=trace_id,
+        team_id=team.id,
+        api_key_id=auth.api_key.id,
+        requested_model=spec.alias,
+        served_model=served_model,
+        provider=provider,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        latency_ms=latency,
+        cost_usd=cost,
+        cost_source=cost_source,
+        status="success",
+        http_status=200,
+        error_category=None,
+        error_message=None,
+        fallback_used=meta.fallback_used,
+        fallback_from=spec.alias if meta.fallback_used else None,
+        fallback_to=fallback_to,
+        stream=False,
+        mode=mode,
+        client=client_label,
+    )
+    gateway_active_requests.dec()
+
+    headers = {
+        **meta_headers(
+            request_id=request_id,
+            trace_id=trace_id,
+            mode=mode,
+            team=team,
+            requested_model=spec.alias,
+            served_model=served_model,
+            provider=provider,
+            fallback_used=meta.fallback_used,
+            fallback_to=fallback_to,
+        ),
+        **rate_headers,
+        "X-ModelGate-Cost-Usd": f"{cost:.6f}",
+        "X-ModelGate-Cost-Source": cost_source,
+        "X-ModelGate-Input-Tokens": str(input_tokens),
+        "X-ModelGate-Output-Tokens": str(output_tokens),
+    }
+    return JSONResponse(content=data, headers=headers)
+
+
+async def _demo_completion(
+    *,
+    payload,
+    request: Request,
+    session: AsyncSession,
+    settings: Settings,
+    auth: AuthContext,
+    registry: dict[str, ModelSpec],
+    spec: ModelSpec,
+    request_id: str,
+    trace_id: str | None,
+    start: float,
+    rate_remaining: float,
+    rate_headers: dict[str, str],
+    budget: dict | None,
+    client: str,
+):
+    team = auth.team
+    fallback_used = spec.is_simulation
+    fallback_to = spec.fallbacks[0] if fallback_used and spec.fallbacks else None
+    content = demo_content(spec, request_id, fallback_used, fallback_to)
+    meta = _demo_meta(
+        request_id=request_id,
+        trace_id=trace_id,
+        team=team,
+        spec=spec,
+        registry=registry,
+        fallback_used=fallback_used,
+        rate_remaining=rate_remaining,
+        budget=budget,
+    )
+    input_tokens = estimate_tokens(" ".join(message.content for message in payload.messages))
+    output_tokens = estimate_tokens(content)
+    if settings.demo_latency_ms > 0:
+        await asyncio.sleep(settings.demo_latency_ms / 1000)
+    latency = max(1, int((time.perf_counter() - start) * 1000))
+    meta["latency_ms"] = latency
+    meta["usage"] = {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
+        "cost_usd": 0.0,
+        "cost_source": "demo",
+    }
+    served_alias = fallback_to or spec.alias
+    served_spec = registry.get(served_alias, spec)
+    headings = {
+        **meta_headers(
+            request_id=request_id,
+            trace_id=trace_id,
+            mode="demo",
+            team=team,
+            requested_model=spec.alias,
+            served_model=served_spec.deployment,
+            provider="demo",
+            fallback_used=fallback_used,
+            fallback_to=fallback_to,
+        ),
+        **rate_headers,
+        "X-ModelGate-Cost-Usd": "0.000000",
+        "X-ModelGate-Cost-Source": "demo",
+        "X-ModelGate-Input-Tokens": str(input_tokens),
+        "X-ModelGate-Output-Tokens": str(output_tokens),
+    }
+
+    if payload.stream:
+        created = int(time.time())
+
+        async def stream():
+            try:
+                yield _sse(
+                    {
+                        "id": f"chatcmpl-demo-{uuid.uuid4().hex[:12]}",
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": served_alias,
+                        "choices": [
+                            {"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}
+                        ],
+                    }
+                )
+                words = content.split(" ")
+                for index in range(0, len(words), 8):
+                    piece = " ".join(words[index : index + 8])
+                    if index + 8 < len(words):
+                        piece += " "
+                    yield _sse(
+                        {
+                            "id": f"chatcmpl-demo-{uuid.uuid4().hex[:12]}",
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": served_alias,
+                            "choices": [
+                                {"index": 0, "delta": {"content": piece}, "finish_reason": None}
+                            ],
+                        }
+                    )
+                yield _sse(
+                    {
+                        "id": f"chatcmpl-demo-{uuid.uuid4().hex[:12]}",
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": served_alias,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                        "usage": {
+                            "prompt_tokens": input_tokens,
+                            "completion_tokens": output_tokens,
+                            "total_tokens": input_tokens + output_tokens,
+                        },
+                    }
+                )
+                yield b"data: [DONE]\n\n"
+            finally:
+                async with request.app.state.sessionmaker() as log_session:
+                    await persist_log(
+                        log_session,
+                        request_id=request_id,
+                        trace_id=trace_id,
+                        team_id=team.id,
+                        api_key_id=auth.api_key.id,
+                        requested_model=spec.alias,
+                        served_model=served_spec.deployment,
+                        provider="demo",
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        latency_ms=max(1, int((time.perf_counter() - start) * 1000)),
+                        cost_usd=0.0,
+                        cost_source="demo",
+                        status="success",
+                        http_status=200,
+                        error_category=None,
+                        error_message=None,
+                        fallback_used=fallback_used,
+                        fallback_from=spec.alias if fallback_used else None,
+                        fallback_to=fallback_to,
+                        stream=True,
+                        mode="demo",
+                        client=client,
+                    )
+                gateway_active_requests.dec()
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={
+                **headings,
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    data = {
+        "id": f"chatcmpl-demo-{uuid.uuid4().hex[:12]}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": served_alias,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": input_tokens,
+            "completion_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+        },
+        "system_fingerprint": "modelgate-demo",
+        "modelgate": meta,
+    }
+    await persist_log(
+        session=session,
+        request_id=request_id,
+        trace_id=trace_id,
+        team_id=team.id,
+        api_key_id=auth.api_key.id,
+        requested_model=spec.alias,
+        served_model=served_spec.deployment,
+        provider="demo",
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        latency_ms=latency,
+        cost_usd=0.0,
+        cost_source="demo",
+        status="success",
+        http_status=200,
+        error_category=None,
+        error_message=None,
+        fallback_used=fallback_used,
+        fallback_from=spec.alias if fallback_used else None,
+        fallback_to=fallback_to,
+        stream=False,
+        mode="demo",
+        client=client,
+    )
+    gateway_active_requests.dec()
+    return JSONResponse(content=data, headers=headings)
+
+
+async def _live_stream(
+    *,
+    response,
+    payload,
+    request: Request,
+    settings: Settings,
+    auth: AuthContext,
+    spec: ModelSpec,
+    request_id: str,
+    trace_id: str | None,
+    start: float,
+    rate_remaining: float,
+    rate_headers: dict[str, str],
+    budget: dict | None,
+    client: str,
+):
+    meta = parse_upstream_meta(response.headers, payload.model, spec.deployment)
+    provider = provider_label(meta.provider) or "google"
+    served_model = meta.served_model or spec.deployment
+    fallback_to = meta.model_group if meta.fallback_used else None
+    headers = {
+        **meta_headers(
+            request_id=request_id,
+            trace_id=trace_id,
+            mode="live",
+            team=auth.team,
+            requested_model=spec.alias,
+            served_model=served_model,
+            provider=provider,
+            fallback_used=meta.fallback_used,
+            fallback_to=fallback_to,
+        ),
+        **rate_headers,
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+    }
+
+    async def relay():
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
+        buffer = b""
+        completed = False
+        error_category: str | None = None
+        error_message: str | None = None
+        try:
+            async for chunk in response.aiter_bytes():
+                buffer += chunk
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    stripped = line.strip()
+                    if stripped.startswith(b"data: ") and stripped != b"data: [DONE]":
+                        try:
+                            parsed = json.loads(stripped[6:])
+                        except (ValueError, UnicodeDecodeError):
+                            continue
+                        if isinstance(parsed, dict) and parsed.get("usage"):
+                            usage = parsed["usage"]
+                yield chunk
+            completed = True
+        except asyncio.CancelledError:
+            error_category = "client_disconnected"
+            error_message = "Client disconnected before the stream completed."
+            raise
+        except Exception as exc:  # noqa: BLE001 - stream errors cannot change status
+            error_category = "stream_error"
+            error_message = f"The stream ended unexpectedly: {type(exc).__name__}."
+            payload_error = {
+                "error": {
+                    "message": "The upstream stream ended unexpectedly.",
+                    "type": "gateway_error",
+                    "code": "stream_error",
+                }
+            }
+            yield f"data: {json.dumps(payload_error)}\n\n".encode()
+            yield b"data: [DONE]\n\n"
+        finally:
+            await response.aclose()
+            input_tokens = int(usage.get("prompt_tokens") or 0)
+            output_tokens = int(usage.get("completion_tokens") or 0)
+            cost, cost_source = resolve_cost(spec, meta, input_tokens, output_tokens)
+            latency = max(1, int((time.perf_counter() - start) * 1000))
+            status = "success" if completed else "error"
+            async with request.app.state.sessionmaker() as log_session:
+                await persist_log(
+                    log_session,
+                    request_id=request_id,
+                    trace_id=trace_id,
+                    team_id=auth.team.id,
+                    api_key_id=auth.api_key.id,
+                    requested_model=spec.alias,
+                    served_model=served_model,
+                    provider=provider,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    latency_ms=latency,
+                    cost_usd=cost,
+                    cost_source=cost_source,
+                    status=status,
+                    http_status=200
+                    if completed
+                    else 499
+                    if error_category == "client_disconnected"
+                    else 502,
+                    error_category=error_category,
+                    error_message=error_message,
+                    fallback_used=meta.fallback_used,
+                    fallback_from=spec.alias if meta.fallback_used else None,
+                    fallback_to=fallback_to,
+                    stream=True,
+                    mode="live",
+                    client=client,
+                )
+            gateway_active_requests.dec()
+
+    return StreamingResponse(relay(), media_type="text/event-stream", headers=headers)
+
+
+def _sse(payload: dict) -> bytes:
+    return f"data: {json.dumps(payload, separators=(',', ':'))}\n\n".encode()
+
+
+@router.get("/v1/models")
+async def list_models(
+    request: Request,
+    auth: AuthContext = Depends(get_auth_context),
+):
+    registry: dict[str, ModelSpec] = request.app.state.registry
+    allowed = team_allowed_models(auth.team, registry)
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": alias,
+                "object": "model",
+                "owned_by": "modelgate",
+                "provider": "google",
+                "permission": [],
+            }
+            for alias in allowed
+        ],
+    }

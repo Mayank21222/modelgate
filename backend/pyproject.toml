@@ -1,0 +1,24 @@
+[project]
+name = "modelgate-api"
+version = "0.1.0"
+description = "ModelGate — multi-tenant LLM gateway management API"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+markers = [
+  "integration: requires live infrastructure (Redis/Postgres/LiteLLM)",
+  "live_gemini: requires GEMINI_API_KEY and consumes real quota",
+]
+filterwarnings = [
+  "ignore::DeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008"]

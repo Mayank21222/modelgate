@@ -1,0 +1,570 @@
+# ModelGate architecture
+
+This document is the high-level design (HLD) and low-level design (LLD) for the
+repository as it exists today. It describes what runs, what each process owns,
+how a request moves, where data lives and what happens when a dependency fails.
+
+ModelGate is a **reference implementation**, not a hosted service. The only
+provider configured is Google Gemini, reached through a pinned LiteLLM proxy.
+No public deployment or multi-vendor redundancy is claimed.
+
+---
+
+## 1. Design goals
+
+| Goal | How the design meets it |
+| --- | --- |
+| One control plane for several teams | Teams, virtual keys, limits, budgets and records live in PostgreSQL behind the FastAPI management layer. |
+| OpenAI-compatible API | `/v1/chat/completions` and `/v1/models` accept the familiar request shape; provider translation is delegated to LiteLLM. |
+| Protect provider spend | Authentication, a shared Redis token bucket, monthly budget and daily request/token caps are evaluated **before** the provider call. |
+| No prompt retention | Request records are metadata-only by schema. Prompt/completion columns do not exist. |
+| Inspectable behaviour | Every response carries request and trace IDs plus routing metadata; logs, Prometheus metrics, Jaeger traces and a Grafana dashboard are provisioned. |
+| Honest demo mode | With no Gemini key the same control plane runs and returns clearly labelled local replies with `mode=demo`, cost `$0` and `cost_source=demo`. |
+
+Non-goals: billing, signup, OAuth, per-user RBAC, prompt storage, evaluation
+pipelines, multi-region active-active, or independent multi-provider failover.
+
+---
+
+## 2. System context (HLD)
+
+```mermaid
+flowchart LR
+    subgraph Browser
+        UI[Next.js dashboard<br/>React client components]
+    end
+
+    subgraph Dashboard["Next.js server (port 3000)"]
+        SSR[Page rendering]
+        PLAY[/api/playground<br/>server route/]
+    end
+
+    subgraph Control["FastAPI management layer (port 8000)"]
+        PUB[Public read APIs]
+        ADM[Admin APIs]
+        GW[Gateway /v1/*]
+        OBS[Metrics /metrics]
+    end
+
+    subgraph Engine["LiteLLM proxy (port 4000)"]
+        ROUTER[Aliases, retries,<br/>cooldowns, fallbacks]
+    end
+
+    PG[(PostgreSQL)]
+    RD[(Redis)]
+    GEM[Google Gemini API]
+    OTC[OTel collector]
+    JAE[Jaeger]
+    PROM[Prometheus]
+    GRAF[Grafana]
+
+    UI -->|read-only JSON| PUB
+    UI -->|admin password → short-lived token| ADM
+    UI -->|same-origin POST| PLAY
+    PLAY -->|Bearer demo team key, server-side| GW
+    UI -.->|optional direct calls with a team key| GW
+
+    GW --> PG
+    GW --> RD
+    GW --> ROUTER
+    ROUTER --> GEM
+    PUB --> PG
+    PUB --> RD
+    PUB --> ROUTER
+    ADM --> PG
+    ADM --> RD
+
+    GW --> OTC --> JAE
+    PROM --> OBS
+    PROM --> ROUTER
+    GRAF --> PROM
+    GRAF --> JAE
+
+    SSR --> UI
+```
+
+### Process responsibilities
+
+| Process | Owns | Does **not** own |
+| --- | --- | --- |
+| Next.js dashboard | Rendering, browser state, one server route that holds the demo key | Provider credentials, tenant data, routing decisions |
+| FastAPI | Virtual keys, teams, budgets, Redis limits, daily caps, request metadata, analytics, admin auth, audit | Provider protocol translation, retries, fallbacks |
+| LiteLLM | Gemini translation, OpenAI-compatible response shape, retries, timeouts, cooldowns, model-group fallbacks, provider error normalization | Tenancy, public keys, budgets, dashboard |
+| PostgreSQL | Teams, hashed keys, request metadata, audit, login attempts | Prompt/completion text |
+| Redis | Atomic token buckets, admin login throttling | Durable business records |
+
+The split is deliberate: ModelGate records what LiteLLM reports instead of
+reimplementing a second router.
+
+---
+
+## 3. Deployment topology
+
+```mermaid
+flowchart TB
+    subgraph Host["Docker Compose host"]
+        FE[frontend :3000]
+        API[api :8000]
+        LL[litellm :4000]
+        PG[(postgres :5432)]
+        RD[(redis :6379)]
+        OC[otel-collector :4317/:4318]
+        JA[jaeger :16686]
+        PR[prometheus :9090]
+        GF[grafana :3001]
+    end
+    FE --> API
+    API --> LL
+    LL -->|HTTPS| GEM[Gemini]
+    API --> PG
+    API --> RD
+    API --> OC
+    LL --> OC
+    OC --> JA
+    PR --> API
+    PR --> LL
+    GF --> PR
+    GF --> JA
+```
+
+Local ports and health endpoints are listed in the README.
+
+### Managed deployment target
+
+```mermaid
+flowchart LR
+    U[Browser] -->|HTTPS| V["Vercel<br/>Next.js dashboard + /api/playground"]
+    V -->|HTTPS + Bearer demo key| A["Container host<br/>FastAPI :$PORT"]
+    A -->|private network| L["LiteLLM :$PORT"]
+    L -->|HTTPS| G[Gemini]
+    A --> P[(Managed PostgreSQL)]
+    A --> R[(Managed Redis)]
+```
+
+The dashboard is the only public entry point for browsers. FastAPI is public
+because browser code calls it directly; LiteLLM stays on the host's private
+network (`http://litellm.railway.internal:4000` on Railway). Both Dockerfiles
+honor `PORT`. Managed Postgres URLs (`postgres://`, `postgresql://`) are
+normalized to `postgresql+asyncpg://` at startup. The public reference deploy
+sets `OTEL_ENABLED=false` unless a collector is also hosted; Prometheus metrics
+remain on `/metrics`.
+
+`docs/DEPLOYMENT.md` contains the exact Railway and Vercel commands.
+
+### Trust boundaries
+
+1. **Browser → dashboard/API.** The browser is untrusted. It never receives
+   `GEMINI_API_KEY`, `LITELLM_MASTER_KEY`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`
+   or a full team key. `NEXT_PUBLIC_*` values are public by definition.
+2. **Dashboard server → API.** Only `/api/playground` holds `MODELGATE_DEMO_KEY`.
+   It forwards a deliberately narrow payload and a fixed model allow-list.
+3. **API → LiteLLM.** Authenticated with the LiteLLM master key. The browser
+   cannot choose `api_base`, `api_key`, `mock_response` or arbitrary headers;
+   unknown request fields are ignored by Pydantic.
+4. **LiteLLM → Gemini.** The provider key exists only in the API/LiteLLM
+   containers (Compose passes it to those two services).
+5. **Admin → API.** A password-derived short-lived token stored in
+   `sessionStorage`; mutations are also written to an audit table.
+
+---
+
+## 4. Request lifecycle
+
+### 4.1 Non-streaming chat
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant A as FastAPI /v1/chat/completions
+    participant DB as PostgreSQL
+    participant R as Redis
+    participant L as LiteLLM
+    participant G as Gemini
+
+    C->>A: POST + Bearer sk-mg-…
+    A->>A: request_id, trace span
+    A->>DB: look up SHA-256(key hash)
+    DB-->>A: team + key or 401
+    A->>A: alias exists? team allow-list?
+    A->>R: Lua token bucket (capacity=burst, refill=rpm/60)
+    R-->>A: allowed, remaining, retry_after
+    A->>DB: month spend + today usage
+    DB-->>A: budget snapshot, daily counts
+    alt any check fails
+        A->>DB: persist rejection metadata
+        A-->>C: 4xx/503 + error envelope + request id
+    else mode = demo
+        A->>A: build labelled local completion
+        A->>DB: persist metadata (cost 0, source demo)
+        A-->>C: 200 + modelgate metadata
+    else mode = live
+        A->>L: POST /v1/chat/completions (alias)
+        L->>G: Gemini request (retry/fallback inside LiteLLM)
+        G-->>L: completion + usage
+        L-->>A: OpenAI-shaped JSON + x-litellm-* headers
+        A->>A: normalize cost, fallback, provider
+        A->>DB: persist metadata (no prompt text)
+        A-->>C: 200 + modelgate metadata + rate headers
+    end
+```
+
+### 4.2 Streaming chat
+
+1. The same authentication, allow-list, rate-limit and budget checks run before
+   the upstream connection is opened.
+2. ModelGate calls LiteLLM with `stream: true` and
+   `stream_options.include_usage: true`.
+3. SSE bytes are relayed unchanged to the client. Metadata that is only known
+   after the stream starts (which model answered, usage, cost) is mirrored in
+   `X-ModelGate-*` response headers.
+4. A background finalizer collects the last usage chunk, persists one metadata
+   row and updates metrics. Client disconnects stop the upstream response.
+
+### 4.3 Demo vs live
+
+| Mode | Selection | Provider call | Stored cost |
+| --- | --- | --- | --- |
+| `demo` | `GATEWAY_MODE=demo`, or `auto` with no key | None | `0`, `cost_source=demo` |
+| `live` | `GATEWAY_MODE=live`, or `auto` with a key | LiteLLM → Gemini | LiteLLM header, local table, or `0`/`none` |
+| `auto` (default) | resolves at startup and per request from key presence | as above | as above |
+
+Demo mode is not a mock of the control plane: authentication, Redis limits,
+budgets, logging, metrics and traces all execute. Only the provider call is
+replaced.
+
+---
+
+## 5. Low-level design
+
+### 5.1 Backend module map
+
+| Module | Responsibility | Key entry points |
+| --- | --- | --- |
+| `app/main.py` | App factory, middleware, exception handlers, lifespan, retention loop, `/metrics` | `create_app`, `request_context`, `_retention_loop` |
+| `app/config.py` | Typed settings, mode resolution, startup warnings | `Settings`, `effective_mode`, `validate_for_startup` |
+| `app/deps.py` | Key authentication, team allow-list, DI for session/limiter/LiteLLM | `get_auth_context`, `get_session`, `team_allowed_models` |
+| `app/routers/gateway.py` | `/v1/chat/completions`, `/v1/models`, demo/live branches, streaming | `chat_completions`, `_reject`, `_demo_meta` |
+| `app/routers/admin.py` | Login, team/key mutations, audit, pruning | `/api/admin/login`, `/api/teams`, `/api/keys/{id}/revoke` |
+| `app/routers/public.py` | Dashboard read APIs and health | `/api/overview`, `/api/logs`, `/api/models`, `/api/health` |
+| `app/gateway_helpers.py` | Payload building, cost resolution, routing timeline, log persistence, error envelope | `upstream_payload`, `resolve_cost`, `persist_log`, `build_routing` |
+| `app/litellm_client.py` | Thin async LiteLLM client, header parsing, error normalization | `LiteLLMClient`, `parse_upstream_meta`, `normalize_upstream_error` |
+| `app/rate_limit.py` | Redis token bucket Lua script | `TokenBucketLimiter.consume` |
+| `app/budgets.py` | Month spend, daily usage, quota decisions, retention cutoff | `evaluate_quotas`, `budget_snapshot` |
+| `app/analytics.py` | In-process aggregation over bounded log sets | `overview`, `timeseries`, `breakdown`, `routing_status` |
+| `app/model_registry.py` | Public alias registry and local price table | `build_model_registry`, `registry_to_public` |
+| `app/observability.py` | Prometheus counters/histograms and OTel setup | `record_request_metrics`, `setup_tracing` |
+| `app/logging_config.py` | JSON logs with request/trace context, no bodies | `configure_logging` |
+| `app/security.py` | Constant-time admin checks, hashing, secret redaction | `hash_key`, `redact_secrets` |
+| `app/seed.py` | Idempotent demo team/key seeding | `seed_data` |
+
+### 5.2 Frontend module map
+
+| Module | Responsibility |
+| --- | --- |
+| `frontend/app/*/page.tsx` | Overview, playground, models, teams, usage, logs, settings |
+| `frontend/app/api/playground/route.ts` | Server-only demo-key proxy, model allow-list, header forwarding |
+| `frontend/components/shell.tsx` | Navigation, global mode/service status |
+| `frontend/components/ui.tsx` | Cards, badges, modal, fields, toggles, empty states |
+| `frontend/components/charts.tsx` | Recharts traffic/token/latency/cost views |
+| `frontend/components/log-table.tsx` | Metadata table and request detail modal |
+| `frontend/lib/api.ts` | Typed fetch wrapper, admin session storage, error mapping |
+| `frontend/lib/status.ts` | Plain-language labels for routing, errors, cost sources |
+| `frontend/lib/format.ts` | Number, currency, date and latency formatting |
+
+The UI reads from the public API. Admin mutations send a bearer token only when
+an operator signs in. The playground is the only path that uses a server-held
+gateway key.
+
+### 5.3 Data model
+
+```mermaid
+erDiagram
+    TEAM ||--o{ API_KEY : issues
+    TEAM ||--o{ REQUEST_LOG : owns
+    REQUEST_LOG }o--|| TEAM : "team_id (RESTRICT)"
+
+    TEAM {
+        string id PK
+        string name
+        string slug UK
+        numeric monthly_budget_usd
+        int rpm_limit
+        int burst_limit
+        int daily_request_limit
+        int daily_token_limit
+        int max_output_tokens
+        json allowed_models
+        bool is_demo
+        bool active
+        datetime created_at
+        datetime updated_at
+    }
+
+    API_KEY {
+        string id PK
+        string team_id FK
+        string name
+        string key_prefix
+        string key_hash UK
+        datetime last_used_at
+        datetime revoked_at
+    }
+
+    REQUEST_LOG {
+        string request_id PK
+        string trace_id
+        string team_id FK
+        string api_key_id
+        string requested_model
+        string served_model
+        string provider
+        int input_tokens
+        int output_tokens
+        int latency_ms
+        numeric cost_usd
+        string cost_source
+        string status
+        int http_status
+        string error_category
+        string error_message
+        bool fallback_used
+        string fallback_from
+        string fallback_to
+        bool stream
+        string mode
+        string client
+        datetime created_at
+    }
+
+    AUDIT_LOG {
+        string id PK
+        string actor
+        string action
+        string target_type
+        string target_id
+        json detail
+        datetime created_at
+    }
+
+    LOGIN_ATTEMPT {
+        string id PK
+        string ip
+        bool success
+        datetime created_at
+    }
+```
+
+Notes:
+
+- There is **no prompt/completion column**. This is a schema-level guarantee,
+  not a configuration switch.
+- `api_key_id` is stored without a foreign-key constraint so deleting a key does
+  not erase historical usage attribution.
+- `request_log_id` is the public request ID (`req_…`), so logs, headers, traces
+  and user reports can be correlated.
+- SQLite is used for tests; PostgreSQL is the deployment target. Schema creation
+  uses `create_all`, not Alembic migrations.
+
+### 5.4 Authentication and key storage
+
+1. A key is generated as `sk-mg-<urlsafe random>` and returned once.
+2. Only `key_prefix` (first characters) and `sha256(key)` are stored.
+3. Lookup hashes the presented key and compares hashes; revoked or inactive
+   teams fail with `401`.
+4. Team allow-lists are checked after the key is resolved (`403` on mismatch).
+
+Admin authentication uses a single operator password. The server compares it in
+constant time, throttles repeated attempts in Redis, and issues a short-lived
+signed token. Mutations are audited.
+
+### 5.5 Rate limiting
+
+Each team has one Redis hash and one Lua script performs refill + consume
+atomically, using Redis' clock:
+
+```
+capacity = burst_limit
+refill_per_second = rpm_limit / 60
+tokens = min(capacity, tokens + elapsed * refill_per_second)
+allowed = tokens >= cost
+retry_after = ceil((cost - tokens) / refill_per_second)
+```
+
+Properties:
+
+- Atomic across API replicas; no process-local fallback.
+- `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` and
+  `X-RateLimit-Policy` are returned on gateway responses.
+- A rejection returns `429` with `Retry-After` and is persisted as a log row.
+- If Redis is unavailable the gateway **fails closed** with `503`; it does not
+  silently allow traffic.
+
+### 5.6 Budgets and daily quotas
+
+Checks run in this order before any provider call:
+
+1. Monthly budget `<= 0` → `402 budget_exceeded`.
+2. Month spend ≥ budget → `402 budget_exceeded`.
+3. Daily request count ≥ cap → `429 daily_request_limit`.
+4. Daily token count ≥ cap → `429 daily_token_limit`.
+
+Month spend sums successful request cost since the first day of the current UTC
+month. Daily counts include all rows created since UTC midnight (attempts count
+against request caps). A blocked request never spends provider money.
+
+### 5.7 Cost accounting
+
+`resolve_cost` returns `(usd, source)`:
+
+| Source | Meaning |
+| --- | --- |
+| `litellm` | `x-litellm-response-cost` from the proxy |
+| `local_table` | Local price table when the header is absent |
+| `demo` | Demo reply, always `$0` |
+| `none` | No price available; recorded as `$0` |
+
+Costs are estimates for operator visibility, not invoices. The UI translates
+these codes into plain language.
+
+### 5.8 Fallbacks and routing metadata
+
+LiteLLM owns routing. ModelGate parses:
+
+- `x-litellm-model-name` → served deployment
+- `x-litellm-model-group` → served alias
+- `x-litellm-attempted-fallbacks` → fallback used (`> 0`)
+- `x-litellm-fallback-reason` → reason
+- `x-litellm-response-cost` → provider cost
+- `x-litellm-call-id` / `x-litellm-model-id` → correlation
+
+Default aliases:
+
+| Alias | Deployment | Fallback chain |
+| --- | --- | --- |
+| `modelgate-fast` | `gemini/gemini-2.5-flash` | `modelgate-fallback` |
+| `modelgate-fallback` | `gemini/gemini-3.5-flash` | terminal |
+| `modelgate-pro` | `gemini/gemini-3.1-pro-preview` | `modelgate-fast → modelgate-fallback` |
+| `modelgate-sim-fail` | `gemini/modelgate-simulated-outage` | `modelgate-fast` |
+
+Retry policy: 1 retry, 30 s timeout, 2 allowed fails, 30 s cooldown.
+
+**Limitation:** both primary and fallback are Gemini models. This demonstrates
+model-level fallback and cooldown, not independent multi-vendor redundancy.
+
+### 5.9 Error taxonomy
+
+| Upstream | Public status | Category | Code |
+| --- | --- | --- | --- |
+| 400 | 400 | `invalid_request` | `invalid_request_error` |
+| 401/403 | 502 | `provider_auth` / `forbidden` | `upstream_auth_error` / `upstream_forbidden` |
+| 404 | 400 | `model_not_found` | `model_not_found` |
+| 408/504 | 504 | `timeout` | `upstream_timeout` |
+| 429 | 429 | `provider_rate_limited` | `provider_rate_limited` |
+| 5xx | 502 | `provider_error` / `provider_unavailable` | matching code |
+| Redis down | 503 | `rate_limiter_unavailable` | `rate_limiter_unavailable` |
+| Budget/daily cap | 402/429 | `budget_exceeded` / `daily_*` | matching code |
+
+Provider credentials are never echoed. Error strings are passed through
+`redact_secrets` and include the gateway request ID. `Retry-After` from a 429 is
+preserved.
+
+### 5.10 Observability
+
+- **Prometheus:** request counts, duration histogram, tokens, errors, fallbacks,
+  cost, rejections, active requests. Labels are team IDs and model aliases, never
+  names, prompts or keys.
+- **OpenTelemetry:** one HTTP span per request plus a LiteLLM child span.
+  Exported over OTLP/HTTP to the collector, then Jaeger. Trace ID is returned in
+  `X-Trace-Id`.
+- **Grafana:** provisioned Prometheus + Jaeger datasources and a gateway
+  dashboard.
+- **Logs:** JSON lines with request ID and trace ID; request bodies and provider
+  keys are never logged.
+
+### 5.11 Retention
+
+A background task runs every 6 hours and deletes request logs older than
+`LOG_RETENTION_DAYS` (default 30). Audit logs and team records are not pruned.
+Retention keeps analytics queries bounded; high-volume deployments should move
+aggregation to materialized views or a warehouse.
+
+### 5.12 Configuration matrix
+
+| Variable | Default | Consumed by |
+| --- | --- | --- |
+| `GATEWAY_MODE` | `auto` | API |
+| `PORT` | `8000` | API and LiteLLM Dockerfiles (platform-injected) |
+| `GEMINI_API_KEY` | empty | API mode detection, LiteLLM |
+| `GEMINI_PRIMARY_DEPLOYMENT` | `gemini/gemini-2.5-flash` | LiteLLM, registry |
+| `GEMINI_FALLBACK_DEPLOYMENT` | `gemini/gemini-3.5-flash` | LiteLLM, registry |
+| `GEMINI_PRO_DEPLOYMENT` | `gemini/gemini-3.1-pro-preview` | LiteLLM, registry |
+| `DATABASE_URL` | local PostgreSQL | API; `postgres://`/`postgresql://` normalized to asyncpg |
+| `REDIS_URL` | `redis://localhost:6379/0` | API |
+| `LITELLM_BASE_URL` / `LITELLM_MASTER_KEY` | local proxy | API |
+| `ADMIN_PASSWORD` / `ADMIN_JWT_SECRET` | dev defaults | API |
+| `DEMO_TEAM_KEY` / `DEMO_*` | local demo tenant | API, Next.js server |
+| `LOG_RETENTION_DAYS` | `30` | API retention loop |
+| `METRICS_ENABLED` / `OTEL_ENABLED` | `true` | API observability |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Browser |
+| `MODELGATE_API_URL` / `MODELGATE_DEMO_KEY` | compose-internal | Next.js server route |
+
+Changing an environment variable requires recreating the affected container
+(`docker compose up -d api litellm`); a plain restart does not reload env.
+
+---
+
+## 6. Failure modes
+
+| Failure | Behaviour | Operator signal |
+| --- | --- | --- |
+| Invalid/revoked key | `401`, rejection logged | logs, `modelgate_rejections_total` |
+| Model not allowed | `403`, rejection logged | logs |
+| Burst/steady rate exceeded | `429` + `Retry-After`, logged | logs, rejection metric |
+| Redis unavailable | `503`, fail closed | health `redis: unavailable`, logs |
+| Budget exhausted | `402`, no provider call | dashboard budget bar, logs |
+| Daily request/token cap | `429`, no provider call | dashboard usage, logs |
+| LiteLLM unreachable | `502` (or `504` on timeout), logged | health `litellm: unreachable` |
+| Gemini 429 | LiteLLM retries/falls back; final 429 preserves `Retry-After` | logs, fallback metric |
+| Gemini 5xx | normalized `502`, provider message redacted | logs, traces |
+| Log write fails | response is still returned; failure is logged | API logs |
+| Retention job fails | logged; old rows remain | API logs |
+| Dashboard API down | UI shows explicit unavailable state | browser |
+
+---
+
+## 7. Testing strategy
+
+| Layer | Tooling | What is covered |
+| --- | --- | --- |
+| Backend unit/integration | pytest, SQLite, `fakeredis`, `respx` | auth, allow-lists, rate limits, budgets, demo/live gateway, fallback headers, cost sources, 429 `Retry-After`, streaming usage, admin JWT, analytics, public contracts, platform DB URL normalization |
+| Live provider (opt-in) | `RUN_LIVE_GEMINI_TESTS=1` | real Gemini call through the configured key |
+| Redis integration (opt-in) | `pytest -m integration` | real Redis Lua token bucket |
+| Frontend | TypeScript, `next build` | types, production build |
+| CI | GitHub Actions | backend tests/lint, frontend typecheck/build, API container build |
+| Scripted proof | `scripts/demo.py` | normal call, simulated fallback, 429, 402 and metrics against a running API |
+| Screenshots | `scripts/capture-screenshots.mjs` | headless-Chrome captures, checked in so they can be regenerated |
+| Manual stack | Docker Compose | health, 401/403/429, traces in Jaeger, Prometheus scrape, Grafana panels, live Gemini round trip |
+
+The suite is intentionally deterministic and does not require a provider key by
+default.
+
+---
+
+## 8. Known limitations and future work
+
+- Single provider family. A second vendor is a LiteLLM config change, but it is
+  not implemented or claimed.
+- Demo replies are deterministic local text, not a model.
+- Cost is an estimate; no invoice reconciliation.
+- No billing, signup, OAuth or per-user RBAC. One shared operator password.
+- `create_all` instead of Alembic; acceptable for a reference, not for long-lived
+  schema evolution.
+- Analytics aggregate in Python; move to SQL/materialized views at high volume.
+- Screenshots are regenerated by a checked-in script, but there is no Playwright
+  browser suite, load test or chaos test.
+- CI does not call a real provider or a real Redis; those remain opt-in local
+  tests.
+- A public deployment needs a persistent Docker host plus managed Postgres and
+  Redis. Vercel alone cannot run the gateway; hosting plans and payment methods
+  are an operational prerequisite, not something the code can bypass.
