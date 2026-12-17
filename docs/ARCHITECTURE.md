@@ -1,5 +1,8 @@
 # ModelGate architecture
 
+> **Demo build note:** dashboard authentication is disabled in this build; dashboard endpoints are open. Sign-in, role and token checks below describe the earlier build.
+
+
 This document is the high-level design (HLD) and low-level design (LLD) for the
 repository as it exists today. It describes what runs, what each process owns,
 how a request moves, where data lives and what happens when a dependency fails.
@@ -22,7 +25,7 @@ No public deployment or multi-vendor redundancy is claimed.
 | Honest demo mode | With no Gemini key the same control plane runs and returns clearly labelled local replies with `mode=demo`, cost `$0` and `cost_source=demo`. |
 
 Non-goals: billing, signup, OAuth, per-user accounts or fine-grained RBAC (there
-is one admin role and an optional read-only viewer role), prompt storage,
+is disabled for this demo build), prompt storage,
 evaluation pipelines, multi-region active-active, or independent multi-provider
 failover.
 
@@ -158,8 +161,8 @@ remain on `/metrics`.
 1. **Browser → dashboard/API.** The browser is untrusted. It never receives
    `GEMINI_API_KEY`, `LITELLM_MASTER_KEY`, `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`
    or a full team key. `NEXT_PUBLIC_*` values are public by definition. The
-   dashboard shows a sign-in gate first. Overview, analytics, logs, teams and
-   models accept an admin JWT or an optional read-only viewer JWT. Mutations,
+   dashboard is open. Overview, analytics, logs, teams and
+   models are open in this demo build. Mutations,
    audit and Playground require the admin role. Only health, settings and meta
    remain public.
 2. **Dashboard server → API.** Only `/api/playground` holds `MODELGATE_DEMO_KEY`.
@@ -265,7 +268,7 @@ replaced.
 | `app/deps.py` | Key authentication, dashboard role checks, team allow-list, DI | `get_auth_context`, `require_dashboard`, `require_admin`, `team_allowed_models` |
 | `app/routers/gateway.py` | `/v1/chat/completions`, `/v1/models`, demo/live branches, streaming | `chat_completions`, `_reject`, `_demo_meta` |
 | `app/routers/admin.py` | Login, team/key mutations, audit, pruning | `/api/admin/login`, `/api/teams`, `/api/keys/{id}/revoke` |
-| `app/routers/public.py` | Session-protected dashboard read APIs (admin/viewer) and public health/settings | `/api/overview`, `/api/logs`, `/api/models`, `/api/health` |
+| `app/routers/public.py` | Open dashboard read APIs (demo build) and public health/settings | `/api/overview`, `/api/logs`, `/api/models`, `/api/health` |
 | `app/db.py` | Engine setup and versioned startup migrations | `MIGRATIONS`, `run_migrations`, `init_db` |
 | `app/gateway_helpers.py` | Payload building, cost resolution, routing timeline, log persistence, error envelope | `upstream_payload`, `resolve_cost`, `persist_log`, `build_routing` |
 | `app/litellm_client.py` | Thin async LiteLLM client, header parsing, error normalization | `LiteLLMClient`, `parse_upstream_meta`, `normalize_upstream_error` |
@@ -287,7 +290,7 @@ replaced.
 | `frontend/app/api/playground/route.ts` | Admin-session verification, 10/min per-visitor limit, server-only demo key, model allow-list, header forwarding |
 | `frontend/components/shell.tsx` | Global sign-in gate, role-aware navigation, sidebar sign-out, theme toggle, skip link, mobile drawer, global mode/service status |
 | `frontend/components/theme.tsx` | Light/dark theme toggle stored per browser; inline layout script prevents a theme flash |
-| `frontend/tests/api.test.mjs` | Node tests for admin/viewer session storage, role retention, token attachment, expiry and `401` sign-out |
+| `frontend/tests/api.test.mjs` | Node tests for API client session helpers, token attachment, expiry and `401` handling |
 | `frontend/components/select.tsx` | Accessible listbox select rendered in a portal (icons, hints, meta badges, keyboard support, viewport clamping) |
 | `frontend/components/ui.tsx` | Cards, badges, modal with focus trap, fields, toggles, segmented control, copy button, empty states |
 | `frontend/components/charts.tsx` | Recharts traffic/token/latency/cost views |
@@ -697,7 +700,7 @@ Changing an environment variable requires recreating the affected container
 | Backend unit/integration | pytest, SQLite, `fakeredis`, `respx`, real Redis integration | auth, read-endpoint roles, allow-lists, rate limits, durable budgets and atomic reservations, rejected-request quotas, stream failure/cancel charging, secret startup validation, login throttle, versioned migrations, demo/live gateway, fallback headers, cost sources, 429 `Retry-After`, streaming usage, analytics, public contracts, platform DB URL normalization |
 | Live provider (opt-in) | `RUN_LIVE_GEMINI_TESTS=1` | real Gemini call through the configured key |
 | Redis integration | `pytest -m integration` with Redis | real Redis Lua token bucket and refill; runs locally and in CI |
-| Frontend | Node test runner, TypeScript, `next build` | 5 API-client tests (admin/viewer session, role, expiry, 401), types, production build |
+| Frontend | Node test runner, TypeScript, `next build` | 5 API-client tests (session helpers, expiry, 401), types, production build |
 | CI | GitHub Actions | backend tests/lint with Redis, frontend tests/typecheck/build, Docker-stack browser smoke, API container build |
 | Scripted proof | `scripts/demo.py` | normal call, simulated fallback, 429, 402 and metrics against a running API |
 | Browser UI smoke | `scripts/ui-smoke.mjs` | 54 headless-Chrome checks with viewer configured: sign-in gate, unauthenticated playground rejection, theme toggle/restore, all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry/recovery, dropdown mouse/keyboard, Clear filters, modal focus, Reset flow, mobile nav, viewer read-only role and playground denial, console errors; also run against the Vercel URL |

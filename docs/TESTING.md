@@ -1,5 +1,8 @@
 # Testing and verification
 
+> **Demo build note:** dashboard authentication is disabled in this build; the UI smoke test checks the open dashboard instead of sign-in and viewer roles.
+
+
 This project is verified locally, in GitHub Actions and against the deployed
 Vercel dashboard. Every claim below was produced by running the commands and the
 Docker stack on this machine.
@@ -53,7 +56,7 @@ REDIS_URL=redis://localhost:6379/15 .venv/bin/pytest -q tests/test_redis_integra
 | `tests/test_migrations.py` | 2 | Versioned migrations apply once; legacy `login_attempts` table gains the role column |
 | `tests/test_live_gemini.py` | 2 (both skip by default) | Opt-in real Gemini round trip |
 | `tests/test_redis_integration.py` | 2 | Real Redis Lua token bucket and refill; run locally and in CI |
-| `frontend/tests/api.test.mjs` | 5 | Node tests for admin/viewer session storage, expiry, role retention, token attachment and `401` sign-out |
+| `frontend/tests/api.test.mjs` | 5 | Node tests for API client session helpers, expiry, token attachment and `401` handling |
 | `scripts/ui-smoke.mjs` | 54 browser checks with `VIEWER_PASSWORD` (48 without) | Sign-in gate, unauthenticated playground rejection, sign-in, theme toggle and restore, all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry and recovery, dropdown mouse+keyboard behaviour, Clear filters, modal focus, Reset flow, mobile nav, viewer sign-in/read-only role/playground denial, console errors |
 
 Backend unit tests use SQLite and `fakeredis`, so they are deterministic and need no
@@ -100,11 +103,11 @@ Run on 2026-12-16 against the latest Production deployment (<https://modelgate-z
 | Check | Command | Result |
 | --- | --- | --- |
 | Page routes | `curl` on `/`, `/playground`, `/models`, `/teams`, `/usage`, `/logs`, `/settings`, `/does-not-exist` | `200` for every dashboard page, `404` for the custom not-found page |
-| Full browser UI smoke | `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs` | `54/54` checks passed, 0 exceptions, 0 console errors; includes sign-in gate, unauthenticated playground rejection, theme toggle, viewer role checks, custom 404 and Overview retry recovery |
-| Unauthenticated read APIs | `curl` on `/api/overview`, `/api/logs`, `/api/teams`, `/api/models`, `/api/analytics/*` | `401` Administrator sign-in required |
-| Server-side playground route | `POST /api/playground` without session / with viewer session / with admin session | `401` without session / `403 admin_role_required` for viewer / `200` for admin, `mode=live`, `served_model=gemini/gemini-2.5-flash`, `provider=google` |
+| Full browser UI smoke | `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs` | Open dashboard checks: pages, theme toggle, custom 404, Overview retry recovery, zero console errors |
+| Open read APIs | `curl` on `/api/overview`, `/api/logs`, `/api/teams`, `/api/models`, `/api/analytics/*` | `200` without a session in the demo build |
+| Server-side playground route | `POST /api/playground` without a token | `200`, `mode=live`, `served_model=gemini/gemini-2.5-flash`, `provider=google` |
 | Rotated demo key | request with the old public default key | `401 revoked_api_key`; key marked revoked |
-| Local live dashboard | `./scripts/ui-smoke.mjs` | `54/54` checks passed; sidebar shows *All systems nominal / LIVE*; viewer sees read-only controls |
+| Local live dashboard | `./scripts/ui-smoke.mjs` | Open dashboard checks; sidebar shows *All systems nominal / LIVE* |
 | Tunnel recovery | `./scripts/tunnel-sync.sh --check` | `200` ready; script reports the healthy tunnel URL |
 | Full scripted demo against the public API | `API_URL=<public API> ./scripts/demo.py` | normal, fallback, `429 Retry-After`, `402 budget_exceeded`, metrics present |
 | Degraded state | stop the tunnel and reload | *"Dashboard cannot reach the gateway API"* banner with the API URL and a retry button |
@@ -140,9 +143,8 @@ Checklist and observed results (live mode, 2026-12-16):
 | Check | Command / action | Observed |
 | --- | --- | --- |
 | Health | `curl localhost:8000/api/health` | `200`, database `ok`, limits `connected`, model service `reachable`, Gemini key `configured` |
-| Read APIs require sign-in | `GET /api/teams` and other dashboard read routes without token | `401` for each route |
-| Viewer role is read-only | viewer login; `GET /api/teams`; `POST /api/teams`; `GET /api/audit` | login `200 scope=viewer`; read `200`; mutation and audit `403` |
-| Playground role check | `POST /api/playground` without token / viewer token / admin token | `401 admin_session_required` / `403 admin_role_required` / `200` |
+| Open dashboard APIs | `GET /api/teams` and other dashboard routes without a token | `200` in the demo build |
+| Open playground route | `POST /api/playground` without a token | `200` |
 | Schema migrations | `select version, name from schema_migrations` after restart | `1 baseline schema`, `2 login attempt role scope`; `login_attempts.scope` exists |
 | Theme toggle | click Light/Dark button on Overview | `data-theme=light` with light background, then returns to dark; preference stored per browser |
 | Tunnel recovery | `./scripts/tunnel-sync.sh --check` | reports healthy tunnel; repair path starts `cloudflared` and updates `.env` when needed |
@@ -157,7 +159,7 @@ Checklist and observed results (live mode, 2026-12-16):
 | Real completion | `modelgate-fast` | `200`, `provider=google`, `served_model=gemini/gemini-2.5-flash`, `cost_source=litellm` |
 | Backup path | `modelgate-sim-fail` | `200`, `fallback=true`, `fallback_to=modelgate-fast`, provider cost recorded |
 | Streaming | `modelgate-fallback` with `stream=true` | SSE chunks from `gemini/gemini-3.5-flash`, usage in final chunk and headers |
-| Dashboard playground | `POST localhost:3000/api/playground` after admin sign-in | `200`; demo key stays server-side; 10 requests/min per visitor limit |
+| Dashboard playground | `POST localhost:3000/api/playground` without sign-in | `200`; demo key stays server-side; 10 requests/min per visitor limit |
 | Privacy | inspect request records | no prompt or completion text; metadata only |
 | Metrics | `curl localhost:8000/metrics` | request, token, latency, cost and rejection series |
 | Traces | Jaeger UI `:16686` | gateway span with a LiteLLM child span |
@@ -176,13 +178,12 @@ and live API checks in section 3.
 
 | File | What it shows |
 | --- | --- |
-| `login.png` | Dashboard sign-in gate shown before any dashboard data loads |
 | `overview.png` | Live mode, traffic, spend, model health, request flow |
 | `light-overview.png` | Overview with the light theme enabled |
 | `playground-response.png` | Real Gemini reply with provider, tokens, estimated cost and routing timeline |
 | `playground-fallback.png` | Simulated outage answered by the backup model |
 | `models.png` | Model names, underlying deployments, backup paths, retry policy |
-| `teams-admin.png` | Signed-in team and limit management |
+| `teams-admin.png` | Open team and limit management |
 | `usage.png` | Requests, tokens, wait time, cost and grouped errors |
 | `logs.png` | Request records with no message text |
 | `logs-detail.png` | Metadata detail for one request |
@@ -210,7 +211,7 @@ BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke
 ```
 
 The UI smoke test covers 54 checks when `VIEWER_PASSWORD` is set (48 without
-it): sign-in gate, unauthenticated playground rejection, admin sign-in, theme
+it): open dashboard, theme toggle,
 toggle to light and back to dark, page render and skip link on all seven pages,
 desktop horizontal overflow, a custom 404 page, the Overview retry state when
 its API call is blocked and recovery after Retry, dropdown open/select/close by

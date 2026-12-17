@@ -225,50 +225,12 @@ try {
   await setViewport(1440, 1000);
 
   await navigate("/", 1800);
-  const loginScreen = await evaluate(
-    `Boolean(document.getElementById("admin-password")) && document.body.innerText.includes("Dashboard sign-in")`,
-  );
-  check("Dashboard requires sign-in", loginScreen);
-
-  const unauthPlayground = await evaluate(
-    `(async () => {
-      const response = await fetch("/api/playground", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: "modelgate-fast", messages: [{ role: "user", content: "hello" }] }),
-      });
-      return response.status;
-    })()`,
-    true,
-  );
-  check(
-    "Playground route rejects calls without an admin session",
-    unauthPlayground === 401,
-    `status=${unauthPlayground}`,
-  );
-
-  if (!ADMIN_PASSWORD) {
-    throw new Error("ADMIN_PASSWORD is required for the signed-in smoke checks.");
-  }
-  await evaluate(
-    `(() => {
-      const input = document.getElementById("admin-password");
-      if (!input) return false;
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-      setter.call(input, ${JSON.stringify(ADMIN_PASSWORD)});
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      return true;
-    })()`,
-  );
-  await sleep(250);
-  await clickByLabel("Sign in");
-  const signedIn = await waitFor(
+  const openDashboard = await evaluate(
     `!document.getElementById("admin-password") && Boolean(document.querySelector("main h1")) && !document.body.innerText.includes("Dashboard sign-in")`,
-    10000,
   );
-  check("Administrator sign-in opens the dashboard", signedIn);
-  if (!signedIn) {
-    throw new Error("Administrator sign-in failed. Check ADMIN_PASSWORD and the API URL.");
+  check("Dashboard opens without sign-in", openDashboard);
+  if (!openDashboard) {
+    throw new Error("Dashboard did not open. Check BASE_URL and the API URL.");
   }
 
   const pages = [
@@ -556,67 +518,7 @@ try {
 
   await setViewport(1440, 1000, false);
 
-  if (VIEWER_PASSWORD) {
-    await navigate("/", 4000);
-    await clickByLabel("sign out");
-    const loggedOut = await waitFor(`Boolean(document.getElementById("admin-password"))`, 6000);
-    check("Sign out returns to the sign-in gate", loggedOut);
-    if (loggedOut) {
-      await evaluate(
-        `(() => {
-          const input = document.getElementById("admin-password");
-          if (!input) return false;
-          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-          setter.call(input, ${JSON.stringify(VIEWER_PASSWORD)});
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-          return true;
-        })()`,
-      );
-      await sleep(250);
-      await clickByLabel("Sign in");
-      const viewerSignedIn = await waitFor(
-        `document.body.innerText.includes("READ-ONLY VIEWER") && !document.getElementById("admin-password")`,
-        10000,
-      );
-      check("Viewer sign-in opens a read-only dashboard", viewerSignedIn);
-      if (viewerSignedIn) {
-        const navState = await evaluate(
-          `({ hasPlayground: Boolean(document.querySelector('nav a[href="/playground"]')) })`,
-        );
-        check("Viewer navigation hides the Playground", !navState.hasPlayground);
-        await navigate("/teams", 4000);
-        const teamsReadOnly = await evaluate(
-          `(() => ({
-            viewer: document.body.innerText.includes("Read-only viewer session active"),
-            newTeamDisabled: [...document.querySelectorAll("button")].find((b) => b.textContent.includes("New team"))?.disabled === true,
-          }))()`,
-        );
-        check(
-          "Teams page is read-only for viewers",
-          teamsReadOnly.viewer && teamsReadOnly.newTeamDisabled,
-          JSON.stringify(teamsReadOnly),
-        );
-        await navigate("/playground", 3500);
-        const pgBlocked = await evaluate(
-          `document.body.innerText.includes("Administrator access required")`,
-        );
-        check("Playground is blocked for viewer sessions", pgBlocked);
-        const viewerApiStatus = await evaluate(
-          `(async () => {
-            const token = sessionStorage.getItem("modelgate.admin.token");
-            const response = await fetch("/api/playground", {
-              method: "POST",
-              headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-              body: JSON.stringify({ model: "modelgate-fast", messages: [{ role: "user", content: "hi" }] }),
-            });
-            return response.status;
-          })()`,
-          true,
-        );
-        check("Playground route rejects viewer sessions", viewerApiStatus === 403, `status=${viewerApiStatus}`);
-      }
-    }
-  }
+
 } finally {
   ws.close();
   chrome.kill("SIGTERM");

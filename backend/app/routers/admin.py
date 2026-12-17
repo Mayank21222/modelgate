@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -158,7 +158,7 @@ async def admin_session(principal: dict = Depends(require_dashboard)):
     return {
         "authenticated": True,
         "scope": principal["scope"],
-        "expires_at": iso_utc(datetime.fromtimestamp(principal["exp"], UTC)),
+        "expires_at": iso_utc(datetime.now(UTC) + timedelta(hours=12)),
     }
 
 

@@ -16,12 +16,11 @@ import {
   X,
 } from "lucide-react";
 
-import { api, ApiError, errorMessage } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import type { ModelsResponse, Team } from "@/lib/types";
 import { compactNumber, formatCurrency, formatDate, formatNumber, formatPercent, relativeTime } from "@/lib/format";
 import { budgetTone } from "@/lib/status";
 import { useApi } from "@/lib/use-api";
-import { useAdminSession, AdminGate } from "@/components/admin";
 import {
   Badge,
   Button,
@@ -95,7 +94,6 @@ function formFromTeam(team: Team): TeamForm {
 }
 
 export default function TeamsPage() {
-  const admin = useAdminSession();
   const [version, setVersion] = useState(0);
   const teams = useApi<Team[]>((signal) => api<{ data: Team[] }>("/api/teams", { signal }).then((r) => r.data), [version], {
     intervalMs: 30_000,
@@ -120,11 +118,6 @@ export default function TeamsPage() {
   const totalSpend = data.reduce((sum, team) => sum + team.budget.month_spend_usd, 0);
 
   function handleError(error: unknown) {
-    if (error instanceof ApiError && error.status === 401) {
-      admin.logout();
-      setActionError("Administrator session expired. Sign in again.");
-      return;
-    }
     setActionError(errorMessage(error));
   }
 
@@ -252,21 +245,11 @@ export default function TeamsPage() {
             <Button size="sm" onClick={teams.refresh}>
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </Button>
-            <Button size="sm" variant="primary" disabled={!admin.isAdmin} onClick={() => { setCreateForm(BLANK_FORM); setActionError(null); setCreateOpen(true); }}>
+            <Button size="sm" variant="primary" onClick={() => { setCreateForm(BLANK_FORM); setActionError(null); setCreateOpen(true); }}>
               <Plus className="h-3.5 w-3.5" /> New team
             </Button>
           </>
         }
-      />
-
-      <AdminGate
-        isAdmin={admin.isAdmin}
-        role={admin.role}
-        expiry={admin.expiry}
-        onLogin={admin.login}
-        onLogout={admin.logout}
-        title="Read-only view. Sign in as admin to manage teams and keys."
-        description="Team names, the first characters of each key and budgets are visible to signed-in viewers. Creating teams, issuing keys, changing limits and revoking keys require the administrator password."
       />
 
       {actionError ? (
@@ -327,7 +310,7 @@ export default function TeamsPage() {
                 </Badge>
                 <Button
                   size="sm"
-                  disabled={!admin.isAdmin || !team.active}
+                  disabled={!team.active}
                   onClick={() => {
                     setKeyTeam(team);
                     setKeyName("Dashboard key");
@@ -338,7 +321,7 @@ export default function TeamsPage() {
                 </Button>
                 <Button
                   size="sm"
-                  disabled={!admin.isAdmin}
+                 
                   onClick={() => {
                     setEditTeam(team);
                     setEditForm(formFromTeam(team));
@@ -430,7 +413,7 @@ export default function TeamsPage() {
                           {!revoked ? (
                             <button
                               type="button"
-                              disabled={!admin.isAdmin}
+                             
                               onClick={() => setRevokeKey({ id: key.id, prefix: key.prefix, teamName: team.name })}
                               className="focus-ring rounded border border-danger/20 px-1.5 py-0.5 font-mono text-[9.5px] text-danger/80 transition hover:bg-danger/10 hover:text-danger disabled:cursor-not-allowed disabled:opacity-30"
                             >

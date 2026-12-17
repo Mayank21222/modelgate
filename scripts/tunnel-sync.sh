@@ -16,6 +16,8 @@ ENV_FILE="$ROOT/.env"
 TUNNEL_DIR="$ROOT/.tunnel"
 TUNNEL_LOG="$TUNNEL_DIR/cloudflared.log"
 TUNNEL_PID="$TUNNEL_DIR/cloudflared.pid"
+TUNNELMOLE_LOG="$TUNNEL_DIR/tunnelmole.log"
+TUNNELMOLE_PID="$TUNNEL_DIR/tunnelmole.pid"
 LOCAL_API="${LOCAL_API:-http://localhost:8000}"
 VERCEL_BIN="${VERCEL_BIN:-$(command -v vercel || true)}"
 if [[ -z "$VERCEL_BIN" && -x /opt/homebrew/bin/vercel ]]; then
@@ -82,30 +84,47 @@ healthy() {
 }
 
 stop_owned_tunnel() {
-  if [[ -f "$TUNNEL_PID" ]]; then
-    local pid
-    pid="$(cat "$TUNNEL_PID" || true)"
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-      sleep 1
+  local pid_file pid
+  for pid_file in "$TUNNEL_PID" "$TUNNELMOLE_PID"; do
+    if [[ -f "$pid_file" ]]; then
+      pid="$(cat "$pid_file" || true)"
+      if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null || true
+      fi
+      rm -f "$pid_file"
     fi
-    rm -f "$TUNNEL_PID"
-  fi
+  done
+  sleep 1
 }
 
-start_tunnel() {
+spawn_detached() {
+  local log="$1"
+  shift
+  python3 - "$log" "$@" <<'PY'
+import subprocess
+import sys
+
+log_path = sys.argv[1]
+command = sys.argv[2:]
+with open(log_path, "ab") as output:
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=output,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+print(process.pid)
+PY
+}
+
+start_cloudflared_tunnel() {
   if ! command -v cloudflared >/dev/null 2>&1; then
-    echo "cloudflared is not installed. Install it, then rerun this script." >&2
+    echo "cloudflared is not installed." >&2
     return 1
   fi
-  if ! curl -fsS --max-time 5 "$LOCAL_API/health/ready" >/dev/null 2>&1; then
-    echo "Local API is not ready at $LOCAL_API. Start it with: docker compose up -d" >&2
-    return 1
-  fi
-  stop_owned_tunnel
   : >"$TUNNEL_LOG"
-  nohup cloudflared tunnel --url "$LOCAL_API" --no-autoupdate >"$TUNNEL_LOG" 2>&1 &
-  echo "$!" >"$TUNNEL_PID"
+  spawn_detached "$TUNNEL_LOG" cloudflared tunnel --url "$LOCAL_API" --no-autoupdate >"$TUNNEL_PID"
   local url=""
   for _ in $(seq 1 60); do
     url="$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$TUNNEL_LOG" | head -n 1 || true)"
@@ -115,7 +134,7 @@ start_tunnel() {
     sleep 1
   done
   if [[ -z "$url" ]]; then
-    echo "cloudflared did not print a tunnel URL. See $TUNNEL_LOG" >&2
+    echo "cloudflared did not print a tunnel URL." >&2
     return 1
   fi
   for _ in $(seq 1 30); do
@@ -125,7 +144,58 @@ start_tunnel() {
     fi
     sleep 1
   done
-  echo "Tunnel URL $url did not become healthy through $LOCAL_API." >&2
+  echo "Cloudflare tunnel URL did not become healthy (DNS or edge issue)." >&2
+  return 1
+}
+
+start_tunnelmole_tunnel() {
+  if ! command -v tunnelmole >/dev/null 2>&1; then
+    echo "tunnelmole is not installed." >&2
+    return 1
+  fi
+  local port="${LOCAL_API##*:}"
+  port="${port%%/*}"
+  : >"$TUNNELMOLE_LOG"
+  spawn_detached "$TUNNELMOLE_LOG" tunnelmole "$port" >"$TUNNELMOLE_PID"
+  local url=""
+  for _ in $(seq 1 60); do
+    url="$(grep -Eo 'https://[a-z0-9-]+\.tunnelmole\.net' "$TUNNELMOLE_LOG" | head -n 1 || true)"
+    if [[ -n "$url" ]]; then
+      break
+    fi
+    sleep 1
+  done
+  if [[ -z "$url" ]]; then
+    echo "tunnelmole did not print a tunnel URL." >&2
+    return 1
+  fi
+  for _ in $(seq 1 30); do
+    if healthy "$url"; then
+      printf '%s' "$url"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Tunnelmole URL did not become healthy through $LOCAL_API." >&2
+  return 1
+}
+
+start_tunnel() {
+  if ! curl -fsS --max-time 5 "$LOCAL_API/health/ready" >/dev/null 2>&1; then
+    echo "Local API is not ready at $LOCAL_API. Start it with: docker compose up -d" >&2
+    return 1
+  fi
+  stop_owned_tunnel
+  if start_cloudflared_tunnel; then
+    return 0
+  fi
+  stop_owned_tunnel
+  echo "Falling back to tunnelmole..." >&2
+  if start_tunnelmole_tunnel; then
+    return 0
+  fi
+  stop_owned_tunnel
+  echo "No tunnel provider became healthy." >&2
   return 1
 }
 

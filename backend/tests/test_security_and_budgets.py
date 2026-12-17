@@ -18,24 +18,6 @@ from tests.conftest import DEMO_KEY, demo_team, make_settings
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/api/overview",
-        "/api/analytics/timeseries?range=24h",
-        "/api/analytics/breakdown?range=7d",
-        "/api/logs?range=24h",
-        "/api/teams",
-        "/api/models",
-    ],
-)
-async def test_dashboard_read_endpoints_require_admin(client, path):
-    response = await client.get(path)
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Administrator sign-in required."
-
-
-@pytest.mark.asyncio
 async def test_login_throttle_survives_rotating_client_headers(client):
     for attempt in range(10):
         response = await client.post(

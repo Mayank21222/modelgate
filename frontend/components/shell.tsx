@@ -9,7 +9,6 @@ import {
   ChartColumn,
   KeyRound,
   LayoutDashboard,
-  LogOut,
   Menu,
   ScrollText,
   Settings,
@@ -22,14 +21,12 @@ import {
 import { API_URL } from "@/lib/api";
 import { cn } from "@/lib/format";
 import { useHealth } from "@/lib/use-health";
-import { AdminLoginCard, useAdminSession } from "@/components/admin";
 import { ThemeToggle } from "@/components/theme";
 
 type NavItem = {
   href: string;
   label: string;
   icon: typeof LayoutDashboard;
-  adminOnly?: boolean;
 };
 
 const NAV: { label: string; items: NavItem[] }[] = [
@@ -37,7 +34,7 @@ const NAV: { label: string; items: NavItem[] }[] = [
     label: "Monitor",
     items: [
       { href: "/", label: "Overview", icon: LayoutDashboard },
-      { href: "/playground", label: "Playground", icon: SquareTerminal, adminOnly: true },
+      { href: "/playground", label: "Playground", icon: SquareTerminal },
       { href: "/logs", label: "Request logs", icon: ScrollText },
     ],
   },
@@ -187,7 +184,6 @@ export function ConnectionBanner() {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const admin = useAdminSession();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
@@ -205,10 +201,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
-  const navGroups = NAV.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => !item.adminOnly || admin.isAdmin),
-  }));
+  const navGroups = NAV;
 
   const renderSidebar = (mobile = false) => (
     <div className="flex h-full flex-col">
@@ -247,15 +240,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <NavLink {...UTILITY} active={isActive(UTILITY.href)} onClick={() => setMobileOpen(false)} />
         <div className="flex items-center justify-between gap-2 rounded-lg border border-line/80 bg-raised/50 px-2.5 py-1.5">
           <span className="font-mono text-[9px] tracking-[0.1em] text-faint uppercase">
-            {admin.isAdmin ? "ADMIN SESSION" : "READ-ONLY VIEWER"}
+            OPEN DEMO · NO SIGN-IN
           </span>
-          <button
-            type="button"
-            onClick={admin.logout}
-            className="focus-ring inline-flex items-center gap-1 rounded border border-line-strong/60 px-1.5 py-0.5 font-mono text-[9.5px] text-muted transition hover:text-danger"
-          >
-            <LogOut className="h-2.5 w-2.5" /> sign out
-          </button>
         </div>
         <ThemeToggle />
         <HealthPill />
@@ -269,49 +255,6 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </div>
     </div>
   );
-
-  if (!admin.ready) {
-    return (
-      <div className="grid min-h-screen place-items-center px-4 text-[12px] text-faint">
-        Checking dashboard session…
-      </div>
-    );
-  }
-
-  if (!admin.isAuthenticated) {
-    return (
-      <div className="flex min-h-screen items-center justify-center px-4">
-        <main id="main-content" tabIndex={-1} className="w-full max-w-md outline-none">
-          <div className="panel overflow-hidden">
-            <div className="flex items-center gap-3 border-b border-line px-5 py-4">
-              <LogoMark />
-              <div className="leading-tight">
-                <h1 className="text-[15px] font-semibold tracking-[-0.01em] text-fg">
-                  Dashboard sign-in
-                </h1>
-                <p className="mt-0.5 font-mono text-[9px] tracking-[0.14em] text-faint uppercase">
-                  ModelGate dashboard
-                </p>
-              </div>
-              <div className="ml-auto">
-                <ThemeToggle compact />
-              </div>
-            </div>
-            <div className="space-y-3 px-5 py-5">
-              <p className="text-[12px] leading-relaxed text-muted">
-                Team budgets, key prefixes, request logs and analytics require a dashboard
-                session. Sign in as administrator or read-only viewer.
-              </p>
-              <AdminLoginCard onLogin={admin.login} />
-              <p className="font-mono text-[9.5px] leading-relaxed text-faint">
-                ACCESS IS CHECKED ON THE SERVER · SESSION ENDS WHEN THE TAB CLOSES
-              </p>
-            </div>
-          </div>
-        </main>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen lg:flex">

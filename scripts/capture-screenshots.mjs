@@ -10,10 +10,9 @@
  *   ./scripts/capture-screenshots.mjs
  *   BASE_URL=https://your-dashboard.vercel.app ./scripts/capture-screenshots.mjs
  *   CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
- *     ADMIN_PASSWORD=... ./scripts/capture-screenshots.mjs
+ *     ./scripts/capture-screenshots.mjs
  *
- * ADMIN_PASSWORD is optional: without it the admin-unlocked Teams screenshot is
- * skipped and the read-only Teams page is captured instead.
+ * The demo build has no dashboard sign-in, so no password is needed.
  */
 
 import { spawn } from "node:child_process";
@@ -49,7 +48,6 @@ function envValue(name) {
   return undefined;
 }
 
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || envValue("ADMIN_PASSWORD");
 const API_BASE = (
   process.env.API_URL ||
   envValue("NEXT_PUBLIC_API_URL") ||
@@ -164,38 +162,11 @@ async function capture(name, fullPage = true) {
   await setViewport(1000);
 }
 
-async function login() {
-  return evaluate(
-    `(async () => {
-      const response = await fetch("${API_BASE.replace(/"/g, "")}/api/admin/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: ${JSON.stringify(ADMIN_PASSWORD)} }),
-      });
-      if (!response.ok) return false;
-      const data = await response.json();
-      sessionStorage.setItem("modelgate.admin.token", data.access_token);
-      sessionStorage.setItem("modelgate.admin.expiry", data.expires_at);
-      sessionStorage.setItem("modelgate.admin.role", data.scope || "admin");
-      return true;
-    })()`,
-    true,
-  );
-}
-
 try {
   await send("Page.enable");
   await send("Runtime.enable");
   await setViewport(1000);
 
-  await navigate("/", 2200);
-  await capture("login", false);
-  if (!ADMIN_PASSWORD) {
-    throw new Error("ADMIN_PASSWORD is required: the dashboard now requires administrator sign-in.");
-  }
-  if (!(await login())) {
-    throw new Error("Administrator sign-in failed; check ADMIN_PASSWORD and API_URL.");
-  }
   await navigate("/", 5000);
 
   const pages = [

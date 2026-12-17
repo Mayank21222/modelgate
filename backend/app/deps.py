@@ -81,52 +81,19 @@ async def get_auth_context(
     return AuthContext(team=team, api_key=api_key, key_prefix=api_key.key_prefix)
 
 
+# Dashboard authentication is intentionally disabled for this demo build. All
+# dashboard endpoints are open; mutations are still audit-logged.
 DASHBOARD_SCOPES = {"admin", "viewer"}
 
 
-def _decode_dashboard_token(
-    request: Request,
-    credentials: HTTPAuthorizationCredentials | None,
-) -> dict:
-    if credentials is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Administrator sign-in required.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    try:
-        payload = decode_admin_token(credentials.credentials, get_settings(request))
-    except Exception as exc:  # jwt exceptions are intentionally collapsed
-        raise HTTPException(
-            status_code=401,
-            detail="Administrator session is invalid or expired.",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
-    scope = payload.get("scope")
-    if payload.get("sub") != scope or scope not in DASHBOARD_SCOPES:
-        raise HTTPException(status_code=403, detail="Not a valid dashboard session.")
-    return payload
+async def require_dashboard(request: Request) -> dict:
+    """Demo build: no dashboard sign-in is required."""
+    return {"sub": "admin", "scope": "admin"}
 
 
-async def require_dashboard(
-    request: Request,
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
-) -> dict:
-    """Allow read-only viewer sessions and administrator sessions."""
-    return _decode_dashboard_token(request, credentials)
-
-
-async def require_admin(
-    request: Request,
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
-) -> dict:
-    payload = _decode_dashboard_token(request, credentials)
-    if payload.get("scope") != "admin":
-        raise HTTPException(
-            status_code=403,
-            detail="Administrator role required for this action.",
-        )
-    return payload
+async def require_admin(request: Request) -> dict:
+    """Demo build: no administrator sign-in is required."""
+    return {"sub": "admin", "scope": "admin"}
 
 
 def client_ip(request: Request) -> str:

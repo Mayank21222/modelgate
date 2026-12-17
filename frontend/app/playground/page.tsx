@@ -9,7 +9,6 @@ import {
   Cpu,
   GitBranch,
   Layers,
-  LockKeyhole,
   Play,
   RotateCcw,
   Send,
@@ -19,7 +18,7 @@ import {
   Zap,
 } from "lucide-react";
 
-import { API_URL, api, errorMessage, getAdminToken } from "@/lib/api";
+import { API_URL, api, errorMessage } from "@/lib/api";
 import type { GatewayMeta, ModelsResponse, PlaygroundResult, PublicSettings } from "@/lib/types";
 import {
   formatCurrency,
@@ -31,7 +30,6 @@ import { useApi } from "@/lib/use-api";
 import { Badge, Button, Card, CardHeader, CopyButton, EmptyState, Field, ModeBadge, PageHeader, Toggle } from "@/components/ui";
 import { Select, type SelectOption } from "@/components/select";
 import { DemoBanner, InfoNote } from "@/components/banner";
-import { useAdminSession } from "@/components/admin";
 
 const SAMPLE_PROMPT =
   "Explain why an LLM gateway should enforce rate limits and budgets before calling the provider.";
@@ -146,7 +144,6 @@ function headerMetaToGatewayMeta(headers: HeaderMeta, requestedModel: string): P
 }
 
 export default function PlaygroundPage() {
-  const admin = useAdminSession();
   const models = useApi<ModelsResponse>((signal) => api("/api/models", { signal }), []);
   const settings = useApi<PublicSettings>((signal) => api("/api/settings", { signal }), []);
 
@@ -227,7 +224,6 @@ export default function PlaygroundPage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${getAdminToken() ?? ""}`,
         },
         body: JSON.stringify({
           model,
@@ -404,32 +400,6 @@ export default function PlaygroundPage() {
     (result?.raw as { modelgate?: GatewayMeta } | undefined)?.modelgate?.usage?.cost_usd ??
     0;
   const costPending = meta?.usage?.cost_source === "unavailable_stream";
-
-  if (!admin.isAdmin) {
-    return (
-      <div>
-        <PageHeader
-          eyebrow={
-            <>
-              <ModeBadge mode={mode} />
-              <Badge tone="neutral" dot>
-                READ-ONLY VIEWER
-              </Badge>
-            </>
-          }
-          title="Playground"
-          description="Sending test requests needs an administrator session."
-        />
-        <Card>
-          <EmptyState
-            title="Administrator access required"
-            description="Sending test requests spends demo budget and calls the model service. Sign out from the sidebar, then sign in with the administrator password to use the playground."
-            icon={<LockKeyhole className="h-6 w-6" />}
-          />
-        </Card>
-      </div>
-    );
-  }
 
   return (
     <div>

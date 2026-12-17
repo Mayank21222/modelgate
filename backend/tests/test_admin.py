@@ -8,25 +8,6 @@ from tests.conftest import DEMO_KEY
 
 
 @pytest.mark.asyncio
-async def test_management_requires_admin_session(client):
-    response = await client.post("/api/teams", json={"name": "Nope", "slug": "nope"})
-    assert response.status_code == 401
-
-    response = await client.post(
-        "/api/teams",
-        headers={"Authorization": "Bearer not-a-token"},
-        json={"name": "Nope", "slug": "nope"},
-    )
-    assert response.status_code == 401
-
-    response = await client.post(
-        "/api/teams/{team}/keys".format(team="missing"),
-        headers={"Authorization": "Bearer not-a-token"},
-    )
-    assert response.status_code == 401
-
-
-@pytest.mark.asyncio
 async def test_admin_login_rejects_wrong_password(client):
     response = await client.post("/api/admin/login", json={"password": "wrong"})
     assert response.status_code == 401

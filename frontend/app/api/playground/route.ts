@@ -20,7 +20,7 @@ const ALLOWED_MODELS = new Set([
 ]);
 
 // Defense in depth for the shared demo key: one visitor cannot drain the whole
-// demo budget in a burst. This is in addition to the dashboard admin session.
+// demo budget in a burst. This is in addition to the gateway team limits.
 const VISITOR_LIMIT = 10;
 const VISITOR_WINDOW_MS = 60_000;
 const visitorBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -97,25 +97,6 @@ function errorResponse(status: number, message: string, code: string, headers?: 
   );
 }
 
-async function sessionRole(request: Request): Promise<"admin" | "viewer" | null> {
-  const authorization = request.headers.get("authorization") || "";
-  if (!authorization.startsWith("Bearer ")) return null;
-  if (!authorization.slice(7).trim()) return null;
-  try {
-    const response = await fetch(`${API_URL}/api/admin/session`, {
-      headers: { Authorization: authorization },
-      cache: "no-store",
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) return null;
-    const session = (await response.json()) as { scope?: string };
-    if (session.scope === "admin" || session.scope === "viewer") return session.scope;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 export async function POST(request: Request) {
   if (!DEMO_KEY) {
     return errorResponse(
@@ -125,23 +106,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const role = await sessionRole(request);
-  if (!role) {
-    return errorResponse(
-      401,
-      "Administrator sign-in required for the playground.",
-      "admin_session_required",
-      { "WWW-Authenticate": "Bearer" },
-    );
-  }
-  if (role !== "admin") {
-    return errorResponse(
-      403,
-      "Administrator role required for the playground. Read-only viewer sessions cannot send requests.",
-      "admin_role_required",
-    );
-  }
-
+  // Dashboard authentication is disabled for this demo build. The route still
+  // keeps the demo key server-side and applies a per-visitor request limit.
   const limit = checkVisitorLimit(request);
   if (!limit.allowed) {
     return errorResponse(

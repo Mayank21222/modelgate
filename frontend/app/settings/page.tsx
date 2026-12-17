@@ -24,7 +24,6 @@ import { API_URL, api } from "@/lib/api";
 import type { Health, PublicSettings } from "@/lib/types";
 import { formatDate, formatNumber, formatPercent } from "@/lib/format";
 import { useApi } from "@/lib/use-api";
-import { AdminLoginCard, AdminSessionBar, useAdminSession } from "@/components/admin";
 import {
   Badge,
   Button,
@@ -41,7 +40,6 @@ import { InfoNote } from "@/components/banner";
 export default function SettingsPage() {
   const settings = useApi<PublicSettings>((signal) => api("/api/settings", { signal }), [], { intervalMs: 30_000 });
   const health = useApi<Health>((signal) => api("/api/health", { signal }), [], { intervalMs: 20_000 });
-  const admin = useAdminSession();
 
   const data = settings.data;
 
@@ -211,50 +209,27 @@ export default function SettingsPage() {
       <div className="mt-4 grid gap-4 xl:grid-cols-[1.1fr_1fr]">
         <Card className="overflow-hidden">
           <CardHeader
-            title="Administrator session"
-            subtitle="Changes need a password and are written to an audit log"
+            title="Demo access"
+            subtitle="Dashboard authentication is disabled for this demo build"
             icon={<LockKeyhole className="h-4 w-4" />}
-            action={<AdminSessionBar isAdmin={admin.isAdmin} role={admin.role} expiry={admin.expiry} onLogout={admin.logout} />}
           />
           <div className="px-4 py-4">
-            {admin.isAdmin ? (
-              <div className="space-y-3">
-                <div className="flex items-start gap-2.5 rounded-lg border border-accent/20 bg-accent/[0.04] px-3 py-2.5">
-                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-                  <div>
-                    <p className="text-[12.5px] font-medium text-fg">Admin controls unlocked</p>
-                    <p className="mt-0.5 text-[11.5px] leading-relaxed text-faint">
-                      Team creation, key issuance, limit updates and revocation are enabled on{" "}
-                      <Link href="/teams" className="text-accent hover:underline">
-                        Teams & keys
-                      </Link>
-                      . Your sign-in lasts only for this browser tab and expires automatically.
-                    </p>
-                  </div>
+            <div className="space-y-3">
+              <div className="flex items-start gap-2.5 rounded-lg border border-accent/20 bg-accent/[0.04] px-3 py-2.5">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                <div>
+                  <p className="text-[12.5px] font-medium text-fg">Demo controls open</p>
+                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-faint">
+                    Team creation, key issuance, limit updates and revocation are enabled on{" "}
+                    <Link href="/teams" className="text-accent hover:underline">
+                      Teams & keys
+                    </Link>
+                    . No password or sign-in is required in this demo build.
+                  </p>
                 </div>
-                <AuditPanel />
               </div>
-            ) : admin.role === "viewer" ? (
-              <div className="space-y-2">
-                <p className="text-[12.5px] font-medium text-fg">Read-only viewer session active</p>
-                <p className="text-[11.5px] leading-relaxed text-faint">
-                  You can open Overview, Models, Teams, Usage, Logs and Settings. The Playground and all
-                  mutations need an administrator session. Sign out from the sidebar, then sign in with the
-                  administrator password.
-                </p>
-              </div>
-            ) : (
-              <div>
-                <p className="mb-3 text-[12px] leading-relaxed text-muted">
-                  The dashboard is read-only without an administrator sign-in. The password is checked on the server,
-                  never stored in the browser, and repeated attempts are slowed down.
-                </p>
-                <AdminLoginCard onLogin={admin.login} />
-                <p className="mt-2 font-mono text-[10px] text-faint">
-                  ACCESS IS CHECKED ON THE SERVER · THE SESSION EXPIRES AUTOMATICALLY
-                </p>
-              </div>
-            )}
+              <AuditPanel />
+            </div>
           </div>
         </Card>
 
@@ -327,9 +302,9 @@ export default function SettingsPage() {
               ["LITELLM_BASE_URL", "Internal model service address; ModelGate never calls Gemini directly"],
               ["DATABASE_URL", "PostgreSQL in deployment, SQLite in tests"],
               ["REDIS_URL", "Where request limits are shared between servers"],
-              ["ADMIN_PASSWORD", "Administrator sign-in password"],
+              ["ADMIN_PASSWORD", "Legacy auth secret; not used by the open demo dashboard"],
               ["VIEWER_PASSWORD", "Optional read-only viewer password; empty disables viewer access"],
-              ["ADMIN_JWT_SECRET", "Signs temporary administrator sign-ins"],
+              ["ADMIN_JWT_SECRET", "Legacy token signing secret; not used by the open demo dashboard"],
               ["LOG_RETENTION_DAYS", "How long request records are kept; default 30"],
             ].map(([name, detail]) => (
               <div key={name} className="flex items-start justify-between gap-3 px-4 py-2.5">
@@ -399,8 +374,7 @@ export default function SettingsPage() {
           <code className="font-mono text-[10.5px]">ADMIN_PASSWORD</code>,{" "}
           <code className="font-mono text-[10.5px]">VIEWER_PASSWORD</code>,{" "}
           <code className="font-mono text-[10.5px]">ADMIN_JWT_SECRET</code> or full team keys. Team keys are stored only
-          as a scrambled fingerprint and just the first few characters are shown. Administrator sign-in uses a
-          temporary token, so serve this dashboard over HTTPS in any public deployment.
+          as a scrambled fingerprint and just the first few characters are shown. The demo dashboard has no sign-in; still serve it over HTTPS in any public deployment.
         </InfoNote>
       </div>
         </>

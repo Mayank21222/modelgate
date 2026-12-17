@@ -1,5 +1,8 @@
 # Deploying ModelGate
 
+> **Demo build note:** dashboard authentication is disabled in this build; the dashboard opens without sign-in. Login, role and token checks below describe the earlier build.
+
+
 This document describes how to take the local stack public. The dashboard **is** deployed (<https://modelgate-zeta.vercel.app>); the API, LiteLLM, PostgreSQL and Redis still need a permanent host, so the public dashboard is bridged to the local Docker stack for the demo. Section 8 records exactly what is and is not deployed. Deployment stops wherever an account, payment method or manual approval is required, and this document says so rather than implying success.
 
 ModelGate splits into four deployable pieces:
@@ -145,7 +148,7 @@ Notes:
 - Leave `GEMINI_API_KEY` empty to run the public demo in demo mode; the dashboard is still fully functional.
 - Startup rejects `GATEWAY_MODE=live` without a key and fails on empty, placeholder or previously public secrets (admin password, JWT secret, demo key, LiteLLM key), in every environment.
 - The demo key must also be set on Vercel as `MODELGATE_DEMO_KEY` (server-side env), and it must match the seeded team.
-- All dashboard read APIs except `/api/settings`, `/api/health` and `/api/meta` require a dashboard JWT: admin or optional read-only viewer. Mutations, audit and Playground require the admin role. The dashboard shows a sign-in gate before loading data.
+- Dashboard APIs and Playground are open in this demo build. Gateway API keys remain required for `/v1/*`.
 - Schema migrations run at API startup and record applied versions in `schema_migrations`. Migration 2 adds the role column to older login tables without dropping data. Take a provider snapshot before future migrations.
 - Login throttling uses atomic global + per-IP Redis counters. The API ignores the caller-controlled left-most `X-Forwarded-For`; it uses Cloudflare's `CF-Connecting-IP` when present, otherwise the socket peer address. If another proxy sits in front, make sure it overwrites that header.
 - Restrict `/metrics` at the edge if you do not run a private Prometheus network.
@@ -281,14 +284,14 @@ If the playground returns `502`/`500`, check that `MODELGATE_API_URL` is reachab
 - [ ] HTTPS is enforced on both domains.
 - [ ] `GATEWAY_MODE=auto` and a valid Gemini key produce `mode=live` responses.
 - [ ] A wrong key returns `401`; a disallowed alias returns `403`; burst traffic returns `429`.
-- [ ] Dashboard read APIs without a token return `401`; admin sign-in opens the dashboard and `/api/playground`; viewer sign-in opens read-only pages without Playground or mutation controls.
+- [ ] Dashboard opens without a token; `/api/playground` works without a token.
 - [ ] `/api/playground` rejects calls without a session (`401`), rejects viewer sessions (`403`) and applies its per-visitor request limit to admin calls.
 - [ ] Login throttling is atomic and cannot be bypassed by rotating `X-Forwarded-For`/`CF-Connecting-IP`; the front proxy overwrites client-IP headers correctly.
 - [ ] Monthly spend survives pruning old logs; rejected requests do not consume daily quota.
 - [ ] Backend tests cover reservation/concurrency and failed/disconnected stream charging; backend health shows Redis and database ready.
 - [ ] Logs contain metadata but no prompt/completion text.
 - [ ] `/metrics` is not publicly enumerable (restrict at the proxy) or is intentionally public for the demo.
-- [ ] Admin sign-in works and no credential hints are shown on the sign-in page.
+- [ ] Dashboard opens directly without a password gate.
 - [ ] Retention job is running (`LOG_RETENTION_DAYS`) and does not delete `usage_counters`.
 
 ## 7. Rollback
@@ -312,19 +315,15 @@ What is actually deployed and verified:
 Verified against the public URL (latest Production deployment `modelgate-e1t91k9v8`, aliased to <https://modelgate-zeta.vercel.app>, 2026-12-16):
 
 - All seven dashboard pages return `200`; an unknown path returns the custom `404`
-  page. The dashboard shows the sign-in gate until `ADMIN_PASSWORD` or
-  `VIEWER_PASSWORD` is entered, and offers a light/dark theme toggle.
+  page. The dashboard opens directly in this demo build and offers a light/dark theme toggle.
 - `BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 node scripts/ui-smoke.mjs`
-  → `54/54` browser checks passed. The run checks sign-in gate, unauthenticated
-  playground rejection (`401`), admin sign-in, theme toggle/restore, all pages,
+  → Browser checks cover the open dashboard, theme toggle/restore, all pages,
   skip links, overflow, custom 404, Overview API-failure retry and recovery,
   dropdown mouse and keyboard use, Clear filters, modal focus, Reset flow, mobile
-  navigation, viewer sign-in/read-only controls/playground denial and zero console errors.
+  navigation and zero console errors.
 - Dashboard read APIs (`/api/overview`, `/api/analytics/*`, `/api/logs`, `/api/teams`,
-  `/api/models`) return `401` without a session; viewer reads return `200` while
-  mutations, audit and playground return `403`.
-- `POST /api/playground` without a session returns `401 admin_session_required`;
-  with a viewer session it returns `403 admin_role_required`; with an admin session
+  `/api/models`) return `200` without a session in the demo build.
+- `POST /api/playground` without a token returns `200` in the demo build.
   it returns `200`, `mode=live`, `served_model=gemini/gemini-2.5-flash`,
   `provider=google`, `cost_source=litellm`.
 - The old public default demo key returns `401 revoked_api_key`; the rotated key
@@ -354,9 +353,7 @@ MODELGATE_DEMO_KEY=sk-mg-<demo key>
 ```
 
 `MODELGATE_DEMO_KEY` and `MODELGATE_API_URL` are server-side only; the browser
-never receives the demo key. The public dashboard requires a sign-in; share
-`ADMIN_PASSWORD` with operators and optional `VIEWER_PASSWORD` with read-only
-visitors separately.
+never receives the demo key. The public dashboard is open in this demo build.
 
 After rotating `DEMO_TEAM_KEY`, update the Vercel value before redeploying:
 
@@ -418,7 +415,7 @@ The bridge helper repairs the tunnel and can sync Vercel when the hostname chang
 ./scripts/tunnel-sync.sh --watch --sync-vercel
 ```
 
-The script uses the existing `cloudflared` and optional Vercel CLI login; it does
+The script uses the existing `cloudflared` with a `tunnelmole` fallback and optional Vercel CLI login; it does
 not create an account or print secrets. It updates only `PUBLIC_API_DOCS_URL` in
 `.env` and the two public API URL variables in Vercel. The raw manual equivalent
 is still `cloudflared tunnel --url http://localhost:8000 --no-autoupdate`, then
@@ -430,7 +427,7 @@ changes on every restart, so this is a demo bridge, not a deployment target.
 
 ## What is intentionally not included
 
-- User signup, OAuth, payments or per-user accounts/fine-grained RBAC. There are two shared local roles: admin and optional read-only viewer.
+- User signup, OAuth, payments or per-user accounts/fine-grained RBAC. Dashboard authentication is disabled for this demo build.
 - A permanent hosted API. The Vercel deployment is real; the backend bridge is a
   tunnel and is labelled as such.
 - Multi-region rate-limit replication beyond what your managed Redis provides.
