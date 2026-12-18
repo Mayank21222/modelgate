@@ -232,9 +232,9 @@ sync_vercel() {
   (
     cd "$ROOT/frontend"
     "$VERCEL_BIN" env rm NEXT_PUBLIC_API_URL production --yes >/dev/null 2>&1 || true
-    printf '%s\n' "$url" | "$VERCEL_BIN" env add NEXT_PUBLIC_API_URL production >/dev/null
+    printf '%s\n' "$url" | "$VERCEL_BIN" env add NEXT_PUBLIC_API_URL production --type config >/dev/null
     "$VERCEL_BIN" env rm MODELGATE_API_URL production --yes >/dev/null 2>&1 || true
-    printf '%s\n' "$url" | "$VERCEL_BIN" env add MODELGATE_API_URL production >/dev/null
+    printf '%s\n' "$url" | "$VERCEL_BIN" env add MODELGATE_API_URL production --type config >/dev/null
     "$VERCEL_BIN" --prod --yes
   )
 }

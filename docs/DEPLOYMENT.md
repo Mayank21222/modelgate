@@ -243,6 +243,8 @@ Notes:
 
    `MODELGATE_DEMO_KEY` and `MODELGATE_API_URL` are **server-side only** — never prefix them with `NEXT_PUBLIC_`.
 
+   Keep `NEXT_PUBLIC_API_URL` and `MODELGATE_API_URL` as **Config** (or Encrypted) variables, not **Sensitive**. The GitHub Actions deploy runs `vercel pull`, and Vercel masks Sensitive values as `[SENSITIVE]`; that text would be compiled into the browser bundle. `MODELGATE_DEMO_KEY` should stay Sensitive because it is read only at runtime.
+
    CLI equivalent:
 
    ```bash
@@ -373,6 +375,8 @@ The CI workflow (`.github/workflows/ci.yml`) has a `deploy` job that runs on
 every push to `main` (and on manual `workflow_dispatch`). It waits for the
 backend, frontend, browser smoke and Docker jobs, then runs `vercel pull`,
 `vercel build --prod` and `vercel deploy --prebuilt --prod` in `frontend/`.
+A guard step fails the deploy if `vercel pull` wrote `[SENSITIVE]` as
+`NEXT_PUBLIC_API_URL`, which would break every browser API call.
 
 Authentication uses GitHub OIDC, so no long-lived Vercel token is stored in
 GitHub. The Vercel team has one CLI OIDC policy (OIDC Policies under
