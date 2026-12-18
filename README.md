@@ -6,12 +6,12 @@ A multi-tenant LLM gateway you can actually inspect: an OpenAI-compatible API, p
 
 The project is a reference implementation, not a hosted product. It runs end to end in Docker with **no Gemini key** by answering in a clearly labelled demo mode, and switches to real Gemini traffic when `GEMINI_API_KEY` is present.
 
-**Status:** the full stack is verified locally. The dashboard is redeployed on Vercel (2026-12-18). **Demo build note:** dashboard authentication is disabled, so the dashboard opens without a password and all dashboard mutations are open. Older sections below that mention dashboard sign-in or admin/viewer roles describe the earlier build. The API still needs a permanent host, so the public dashboard is bridged to the local Docker stack through a tunnel; `scripts/tunnel-sync.sh` detects and repairs the bridge (Cloudflare quick tunnel with a Tunnelmole fallback when Cloudflare is not reachable) and can update Vercel automatically. Details and exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Source and CI: <https://github.com/Mayank21222/modelgate>.
+**Status:** the full stack is verified locally. The dashboard is redeployed on Vercel (2026-12-18). **Demo build note:** dashboard authentication is disabled, so the dashboard opens without a password and all dashboard mutations are open. Older sections below that mention dashboard sign-in or admin/viewer roles describe the earlier build. The API still needs a permanent host, so the public dashboard is bridged to the local Docker stack through a tunnel; `scripts/tunnel-sync.sh` detects and repairs the bridge (Cloudflare quick tunnel over HTTP/2 with a Tunnelmole fallback when Cloudflare is not reachable) and can update Vercel automatically. Details and exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Source and CI: <https://github.com/Mayank21222/modelgate>.
 
 ### Live dashboard
 
 - **Dashboard:** <https://modelgate-zeta.vercel.app> — Next.js on Vercel, project `modelgate`. The demo build opens without sign-in; there is no dashboard password gate.
-- **API:** no permanent host yet. The deployed dashboard calls the FastAPI service running in this repository's Docker stack through a quick tunnel (`cloudflared tunnel --url http://localhost:8000`, or the Tunnelmole fallback when Cloudflare is not reachable). If the tunnel stops, `./scripts/tunnel-sync.sh` starts a replacement and can sync Vercel; the dashboard also shows its explicit *"Dashboard cannot reach the gateway API"* state with a retry button. The current tunnel URL is the one Vercel's `NEXT_PUBLIC_API_URL` points to; `./scripts/tunnel-sync.sh --check` prints it.
+- **API:** no permanent host yet. The deployed dashboard calls the FastAPI service running in this repository's Docker stack through a quick tunnel (`cloudflared tunnel --url http://localhost:8000 --protocol http2`, or the Tunnelmole fallback when Cloudflare is not reachable). If the tunnel stops, `./scripts/tunnel-sync.sh` starts a replacement and can sync Vercel; the dashboard also shows its explicit *"Dashboard cannot reach the gateway API"* state with a retry button. The current tunnel URL is the one Vercel's `NEXT_PUBLIC_API_URL` points to; `./scripts/tunnel-sync.sh --check` prints it.
 - **API docs:** the FastAPI OpenAPI page is <http://localhost:8000/docs> locally and `/docs` on the current public tunnel URL (shown on the Settings page).
 - **Proof it is wired end to end:** `API_URL=<tunnel> ./scripts/demo.py` passes against the public API, the Vercel `/api/playground` route returns `200` without a token and reports `mode=live` with `served_model=gemini/gemini-2.5-flash` and `provider=google`, and `BASE_URL=https://modelgate-zeta.vercel.app node scripts/ui-smoke.mjs` checks the open dashboard. Screenshots in `docs/screenshots/` are captured from the local Docker stack in live mode, plus a light-theme Overview.
 
@@ -428,7 +428,7 @@ scripts/
   load-test.py             local concurrency, rate-limit and latency check
   capture-screenshots.mjs  headless-Chrome screenshot regeneration
   ui-smoke.mjs             headless-Chrome UI checks (open dashboard, theme, pages) and focused UI screenshots
-  tunnel-sync.sh           repair the local Cloudflare tunnel and optionally sync Vercel
+  tunnel-sync.sh           repair the local Cloudflare HTTP/2 tunnel and optionally sync Vercel
 .github/workflows/ci.yml   backend, frontend and container CI
 docker-compose.yml
 .env.example

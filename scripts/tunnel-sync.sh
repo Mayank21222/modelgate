@@ -80,7 +80,14 @@ current_base_url() {
 
 healthy() {
   local base="$1"
-  [[ -n "$base" ]] && curl -fsS --max-time 8 "$base/health/ready" >/dev/null 2>&1
+  [[ -n "$base" ]] || return 1
+  if curl -fsS --max-time 8 "$base/health/ready" >/dev/null 2>&1; then
+    return 0
+  fi
+  # Local/router DNS can cache NXDOMAIN for a fresh quick-tunnel hostname.
+  # Check through DNS-over-HTTPS so a healthy public tunnel is not rejected.
+  curl -fsS --max-time 10 --doh-url https://cloudflare-dns.com/dns-query \
+    "$base/health/ready" >/dev/null 2>&1
 }
 
 stop_owned_tunnel() {
@@ -124,7 +131,9 @@ start_cloudflared_tunnel() {
     return 1
   fi
   : >"$TUNNEL_LOG"
-  spawn_detached "$TUNNEL_LOG" cloudflared tunnel --url "$LOCAL_API" --no-autoupdate >"$TUNNEL_PID"
+  # Force HTTP/2: QUIC can be blocked on some networks, which leaves the
+  # trycloudflare hostname unresolved. HTTP/2 registers the tunnel reliably.
+  spawn_detached "$TUNNEL_LOG" cloudflared tunnel --url "$LOCAL_API" --protocol http2 --no-autoupdate >"$TUNNEL_PID"
   local url=""
   for _ in $(seq 1 60); do
     url="$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$TUNNEL_LOG" | head -n 1 || true)"

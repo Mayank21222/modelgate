@@ -307,7 +307,7 @@ What is actually deployed and verified:
 | Piece | State | Where |
 | --- | --- | --- |
 | Next.js dashboard | **Deployed** | <https://modelgate-zeta.vercel.app> (Vercel project `modelgate`, team `mayankbits22-2760s-projects`) |
-| FastAPI API | **Not on a permanent host** | Local Docker stack, exposed for the demo through a Cloudflare quick tunnel or the Tunnelmole fallback |
+| FastAPI API | **Not on a permanent host** | Local Docker stack, exposed for the demo through a Cloudflare quick tunnel (HTTP/2) or the Tunnelmole fallback |
 | LiteLLM proxy | **Not on a permanent host** | Local Docker container `litellm` |
 | PostgreSQL + Redis | **Not managed** | Local Docker containers |
 | Gemini | **Live** | `gemini/gemini-2.5-flash` primary, `gemini-3.5-flash` fallback |
@@ -338,7 +338,8 @@ Verified against the public URL (latest Production deployment, aliased to <https
   light/dark and persists per browser.
 - Tunnel helper `./scripts/tunnel-sync.sh --check` reports the healthy tunnel
   and prints the current URL; `tunnel-sync.sh --sync-vercel` updates Vercel and
-  redeploys when the hostname changes.
+  redeploys when the hostname changes. The bridge uses Cloudflare over HTTP/2
+  with a Tunnelmole fallback when Cloudflare is not reachable.
 - `API_URL=<tunnel> ./scripts/demo.py` → normal request, simulated fallback,
   `429` with `Retry-After`, `402 budget_exceeded`, and all four Prometheus
   series present.
@@ -365,6 +366,21 @@ vercel env rm MODELGATE_DEMO_KEY production --yes
 printf '%s\n' "<new demo key>" | vercel env add MODELGATE_DEMO_KEY production
 vercel --prod --yes
 ```
+
+### Auto-deploy from GitHub
+
+Vercel can deploy on every push to `main` only when the project is linked to
+the GitHub repo. The CLI attempts below fail with *"You need to add a Login
+Connection to your GitHub account first"* until that account-level connection
+exists. The manual steps are:
+
+1. Open the Vercel dashboard → **Account Settings** → **Login Connections**.
+2. Connect **GitHub** and authorize the Vercel GitHub app for `Mayank21222/modelgate`.
+3. Run `cd frontend && vercel git connect https://github.com/Mayank21222/modelgate.git`
+   (or connect the repo from the project's Git settings).
+
+Until then, deploy from this machine with `cd frontend && vercel --prod --yes`,
+or run `./scripts/tunnel-sync.sh --sync-vercel` after a tunnel URL change.
 
 ### Why the API is not on Vercel
 
@@ -420,9 +436,14 @@ The bridge helper repairs the tunnel and can sync Vercel when the hostname chang
 
 The script uses the existing `cloudflared` with a `tunnelmole` fallback and optional Vercel CLI login; it does
 not create an account or print secrets. It updates only `PUBLIC_API_DOCS_URL` in
-`.env` and the two public API URL variables in Vercel. The raw manual equivalent
-is still `cloudflared tunnel --url http://localhost:8000 --no-autoupdate`, then
-setting `NEXT_PUBLIC_API_URL` and `MODELGATE_API_URL` in Vercel and redeploying.
+`.env` and the two public API URL variables in Vercel. The cloudflared quick
+tunnel runs with `--protocol http2` because QUIC is blocked on some networks and
+leaves the trycloudflare hostname unresolved. The raw manual equivalent is
+`cloudflared tunnel --url http://localhost:8000 --protocol http2 --no-autoupdate`,
+then setting `NEXT_PUBLIC_API_URL` and `MODELGATE_API_URL` in Vercel and
+redeploying. To keep repairing the bridge automatically while the Mac is on, run
+`./scripts/tunnel-sync.sh --watch --sync-vercel` (for example under `nohup` or a
+login item).
 
 Set `CORS_ORIGINS=https://modelgate-zeta.vercel.app` on the API and recreate the
 container (`docker compose up -d --force-recreate api`). A quick-tunnel hostname
