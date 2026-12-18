@@ -6,15 +6,27 @@ A multi-tenant LLM gateway you can actually inspect: an OpenAI-compatible API, p
 
 The project is a reference implementation, not a hosted product. It runs end to end in Docker with **no Gemini key** by answering in a clearly labelled demo mode, and switches to real Gemini traffic when `GEMINI_API_KEY` is present.
 
-**Status:** the full stack is verified locally. The dashboard is redeployed on Vercel (2026-12-17). **Demo build note:** dashboard authentication is disabled, so the dashboard opens without a password and all dashboard mutations are open. Older sections below that mention dashboard sign-in or admin/viewer roles describe the earlier build. The API still needs a permanent host, so the public dashboard is bridged to the local Docker stack through a tunnel; `scripts/tunnel-sync.sh` detects and repairs the bridge (Cloudflare quick tunnel with Tunnelmole fallback) and can update Vercel automatically. Details and exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Source and CI: <https://github.com/Mayank21222/modelgate>.
+**Status:** the full stack is verified locally. The dashboard is redeployed on Vercel (2026-12-18). **Demo build note:** dashboard authentication is disabled, so the dashboard opens without a password and all dashboard mutations are open. Older sections below that mention dashboard sign-in or admin/viewer roles describe the earlier build. The API still needs a permanent host, so the public dashboard is bridged to the local Docker stack through a tunnel; `scripts/tunnel-sync.sh` detects and repairs the bridge (Cloudflare quick tunnel with a Tunnelmole fallback when Cloudflare is not reachable) and can update Vercel automatically. Details and exact Railway + Vercel steps are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Source and CI: <https://github.com/Mayank21222/modelgate>.
 
 ### Live dashboard
 
 - **Dashboard:** <https://modelgate-zeta.vercel.app> — Next.js on Vercel, project `modelgate`. The demo build opens without sign-in; there is no dashboard password gate.
-- **API:** no permanent host yet. The deployed dashboard calls the FastAPI service running in this repository's Docker stack through a Cloudflare quick tunnel (`cloudflared tunnel --url http://localhost:8000`). If the tunnel stops, `./scripts/tunnel-sync.sh` starts a replacement and can sync Vercel; the dashboard also shows its explicit *"Dashboard cannot reach the gateway API"* state with a retry button.
+- **API:** no permanent host yet. The deployed dashboard calls the FastAPI service running in this repository's Docker stack through a quick tunnel (`cloudflared tunnel --url http://localhost:8000`, or the Tunnelmole fallback when Cloudflare is not reachable). If the tunnel stops, `./scripts/tunnel-sync.sh` starts a replacement and can sync Vercel; the dashboard also shows its explicit *"Dashboard cannot reach the gateway API"* state with a retry button. The current tunnel URL is the one Vercel's `NEXT_PUBLIC_API_URL` points to; `./scripts/tunnel-sync.sh --check` prints it.
+- **API docs:** the FastAPI OpenAPI page is <http://localhost:8000/docs> locally and `/docs` on the current public tunnel URL (shown on the Settings page).
 - **Proof it is wired end to end:** `API_URL=<tunnel> ./scripts/demo.py` passes against the public API, the Vercel `/api/playground` route returns `200` without a token and reports `mode=live` with `served_model=gemini/gemini-2.5-flash` and `provider=google`, and `BASE_URL=https://modelgate-zeta.vercel.app node scripts/ui-smoke.mjs` checks the open dashboard. Screenshots in `docs/screenshots/` are captured from the local Docker stack in live mode, plus a light-theme Overview.
 
 To make the deployment permanent, host the API + LiteLLM + PostgreSQL + Redis on a container host (Railway, Render, Fly.io, a VM), then set `NEXT_PUBLIC_API_URL` and `MODELGATE_API_URL` to that HTTPS URL, add the dashboard origin to `CORS_ORIGINS`, and redeploy both halves. Vercel alone cannot run LiteLLM, Redis or PostgreSQL.
+
+## Problem statement
+
+Calling Gemini directly from every app means each team holds its own provider key, there is no shared rate limit or budget, no record of who spent what, and no common error format. ModelGate puts one OpenAI-compatible gateway in front of Gemini so several teams can share the provider with virtual keys, Redis limits, monthly budgets, metadata-only request logs and analytics.
+
+## Why an LLM gateway is useful
+
+- One place to hold the provider key; apps only see their own `sk-mg-…` team key.
+- Shared limits and budgets enforced before the provider call, so one team cannot drain the account.
+- One OpenAI-compatible API and error envelope, whatever provider sits behind it.
+- Request metadata, traces, metrics and fallback records make spend and failures inspectable.
 
 ![Overview](docs/screenshots/overview.png)
 
@@ -32,6 +44,18 @@ To make the deployment permanent, host the API + LiteLLM + PostgreSQL + Redis on
 **What LiteLLM owns:** `/v1/chat/completions`, Gemini request/response translation, retries, timeouts, deployment cooldowns, model-group fallbacks and normalized provider errors.
 
 **What ModelGate owns:** public `sk-mg-…` keys, teams, Redis rate limiting, USD budgets, daily quotas, request logging, analytics, admin audit and the demo tenant. ModelGate does **not** reimplement routing; it records what LiteLLM reports.
+
+## Gemini integration
+
+Gemini is reached only through LiteLLM's Gemini provider. `GEMINI_API_KEY` stays in the backend and LiteLLM containers and is never put in a `NEXT_PUBLIC_*` variable. Model deployment names are configurable with `GEMINI_PRIMARY_DEPLOYMENT`, `GEMINI_FALLBACK_DEPLOYMENT` and `GEMINI_PRO_DEPLOYMENT` (defaults: `gemini/gemini-2.5-flash`, `gemini/gemini-3.5-flash`, `gemini/gemini-3.1-pro-preview`). Each response records the served model, provider, tokens and cost source. Quota errors, timeouts, invalid requests and provider failures are normalized into the gateway error envelope. With no key, the same control plane runs in clearly labelled demo mode.
+
+### Why LiteLLM is reused
+
+LiteLLM already provides the provider protocol translation, retries, timeouts, deployment cooldowns, model-group fallbacks and normalized provider errors. Reusing it avoids rebuilding a mature gateway engine; ModelGate adds the tenancy, limits, budgets, logging and dashboard layer around it.
+
+### What I implemented myself
+
+The FastAPI management layer (teams, keys, budgets, quotas, analytics, legacy admin login and audit), the Redis Lua token-bucket limiter and durable `usage_counters` accounting, metadata-only request logging, the Next.js dashboard and playground route, the demo/live mode switch, the tunnel bridge helper, the tests and the observability configuration.
 
 ## Screens
 
@@ -259,6 +283,10 @@ Deployments are environment-driven (`GEMINI_PRIMARY_DEPLOYMENT`, `GEMINI_FALLBAC
 
 **Honest limitation:** primary and fallback both use Google Gemini. This demonstrates model-level fallback, cooldown and unified error handling, not independent multi-vendor redundancy. A second vendor is a LiteLLM config change, not an architectural rewrite.
 
+## Redis token-bucket design and budget isolation
+
+Each team has one Redis hash and one Lua script refills and consumes it atomically using Redis' clock: `tokens = min(capacity, tokens + elapsed * rpm / 60)`. `X-RateLimit-*` headers are returned on gateway responses, a rejection returns `429` with `Retry-After`, and a missing Redis fails closed with `503`. Monthly spend and daily caps live in `usage_counters`, separate from pruneable `request_logs`. Before a provider call the gateway locks the team's counter rows, checks budget and quotas and reserves one request plus an estimated maximum cost; actual cost settles afterwards. Rejections never consume daily quota.
+
 ## Tenancy, keys, budgets
 
 - Raw keys look like `sk-mg-<random>` and are returned **once**. Only a prefix and SHA-256 hash are stored.
@@ -284,6 +312,12 @@ Never stored: prompt text, completion text, raw headers, gateway keys, provider 
 - **OpenTelemetry**: request spans exported over OTLP/HTTP to the collector, then Jaeger. The API returns the trace ID on every response.
 - **Grafana** is provisioned with Prometheus and Jaeger datasources and a `ModelGate Gateway` dashboard (request rate, p95 latency, tokens/s, errors, spend, fallbacks, request table).
 - Labels use team UUIDs and model aliases — never team names, prompts or keys.
+
+## Cost and latency methodology
+
+- **Latency** is the server-side duration of the gateway request in milliseconds, stored as `latency_ms` and shown as average and p95 in analytics.
+- **Cost** prefers LiteLLM's `x-litellm-response-cost` header (`cost_source=litellm`). If it is absent, a small local price table for the configured Flash model is used (`cost_source=local_table`). Otherwise cost is `0` with `cost_source=none`. Demo replies cost `$0` (`cost_source=demo`). Costs are estimates, not invoices.
+- **Tokens** come from provider usage when available. Demo mode uses a local estimator, so demo token counts are approximate.
 
 ## Configuration
 
@@ -319,7 +353,7 @@ cd backend
 
 .venv/bin/ruff check app tests
 .venv/bin/ruff format --check app tests
-# All checks passed! / 33 files already formatted
+# All checks passed! / 32 files already formatted
 
 cd ../frontend
 npm test

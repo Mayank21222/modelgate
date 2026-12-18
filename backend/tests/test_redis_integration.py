@@ -52,9 +52,11 @@ async def test_token_bucket_state_is_shared_across_limiter_instances():
             decisions.append(await limiter.consume(scope=scope, capacity=3, rpm=1, ttl_seconds=60))
         assert [d.allowed for d in decisions] == [True, True, True, False]
         assert decisions[-1].retry_after >= 1
-        assert decisions[0].remaining == 2.0
-        assert decisions[1].remaining == 1.0
-        assert decisions[2].remaining == 0.0
+        # rpm=1 still refills slowly, so allow a small fraction of a token for
+        # the time Redis TIME can advance between calls under load.
+        assert decisions[0].remaining == pytest.approx(2.0, abs=0.05)
+        assert decisions[1].remaining == pytest.approx(1.0, abs=0.05)
+        assert decisions[2].remaining == pytest.approx(0.0, abs=0.05)
 
         assert await client_a.exists(key) == 1
         ttl = await client_a.ttl(key)

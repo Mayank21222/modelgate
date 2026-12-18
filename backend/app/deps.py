@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +12,7 @@ from .config import Settings
 from .litellm_client import GatewayError, LiteLLMClient
 from .models import ApiKey, Team
 from .rate_limit import TokenBucketLimiter
-from .security import decode_admin_token, hash_api_key
+from .security import hash_api_key
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -83,9 +83,6 @@ async def get_auth_context(
 
 # Dashboard authentication is intentionally disabled for this demo build. All
 # dashboard endpoints are open; mutations are still audit-logged.
-DASHBOARD_SCOPES = {"admin", "viewer"}
-
-
 async def require_dashboard(request: Request) -> dict:
     """Demo build: no dashboard sign-in is required."""
     return {"sub": "admin", "scope": "admin"}

@@ -13,7 +13,7 @@ Docker stack on this machine.
 # Backend
 cd backend
 .venv/bin/pytest -q
-# 58 passed, 2 skipped
+# 48 passed, 2 skipped
 
 .venv/bin/ruff check app tests
 .venv/bin/ruff format --check app tests
@@ -29,7 +29,7 @@ npm run build
 
 cd ..
 ./scripts/ui-smoke.mjs
-# 54/54 UI checks passed with VIEWER_PASSWORD set
+# 46/46 UI checks passed
 ```
 
 The two skips are the opt-in live Gemini tests. Real Redis integration tests run by default when Redis is reachable; CI supplies a Redis service:
@@ -48,16 +48,15 @@ REDIS_URL=redis://localhost:6379/15 .venv/bin/pytest -q tests/test_redis_integra
 | --- | --- | --- |
 | `tests/test_gateway_demo.py` | 12 | Demo replies, auth, allow-lists, rate limits, daily caps, input validation, `/v1/models` |
 | `tests/test_gateway_live.py` | 11 | Live path with a mocked LiteLLM (`respx`): served model, fallback headers, provider cost, local price table, 429 `Retry-After`, streaming usage, failed-stream charging, disconnected-stream logging, timeouts, unavailability |
-| `tests/test_admin.py` | 9 | Admin login, throttling, JWT scope, team/key mutations, audit target IDs, null update rejection, duplicate slug, pruning |
+| `tests/test_admin.py` | 8 | Legacy admin login rejection, team/key mutations, audit target IDs, null update rejection, duplicate slug, demo-key protection, secret-free public endpoints, health |
 | `tests/test_contracts.py` | 3 | Public payload contracts: provider labels, privacy flags, honest single-provider routing note, cost methodology |
 | `tests/test_config.py` | 2 | Platform database URL normalization (`postgres://` → `postgresql+asyncpg://`) |
-| `tests/test_security_and_budgets.py` | 14 | Read-endpoint auth, rotating-header login throttle, startup secret rejection, retention-safe spend, rejected-request quotas, atomic budget reservation, gauge cleanup, analytics/log filters |
-| `tests/test_roles.py` | 3 | Read-only viewer login and reads, viewer mutation/audit denials, optional viewer password, placeholder/short/same-as-admin validation |
+| `tests/test_security_and_budgets.py` | 8 | Rotating-header login throttle, startup secret rejection, retention-safe spend, rejected-request quotas, rate-limit rejection quotas, atomic budget reservation, gauge cleanup, analytics/log filters |
 | `tests/test_migrations.py` | 2 | Versioned migrations apply once; legacy `login_attempts` table gains the role column |
 | `tests/test_live_gemini.py` | 2 (both skip by default) | Opt-in real Gemini round trip |
 | `tests/test_redis_integration.py` | 2 | Real Redis Lua token bucket and refill; run locally and in CI |
 | `frontend/tests/api.test.mjs` | 5 | Node tests for API client session helpers, expiry, token attachment and `401` handling |
-| `scripts/ui-smoke.mjs` | 54 browser checks with `VIEWER_PASSWORD` (48 without) | Sign-in gate, unauthenticated playground rejection, sign-in, theme toggle and restore, all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry and recovery, dropdown mouse+keyboard behaviour, Clear filters, modal focus, Reset flow, mobile nav, viewer sign-in/read-only role/playground denial, console errors |
+| `scripts/ui-smoke.mjs` | 46 browser checks | Open dashboard, theme toggle and restore, all pages, skip links, desktop/mobile overflow, custom 404, Overview API-failure retry and recovery, dropdown mouse+keyboard behaviour, Clear filters, modal focus, Reset flow, mobile nav, console errors |
 
 Backend unit tests use SQLite and `fakeredis`, so they are deterministic and need no
 provider key or running stack. The Redis integration tests use a real Redis when
@@ -70,7 +69,7 @@ The suite deliberately locks in promises that are easy to drift:
 - Public model payloads label every model `Google Gemini` and describe the
   fallback as model-level, not multi-vendor.
 - Public settings state that prompts and completions are not stored.
-- Dashboard read endpoints reject calls without a session (`401`). A viewer token can read but gets `403` on mutations, audit and playground.
+- Dashboard read APIs and mutations are open in this demo build, and mutations are audit-logged.
 - Login throttling cannot be bypassed by rotating `X-Forwarded-For` or `CF-Connecting-IP`.
 - Placeholder, missing and previously public secrets stop startup.
 - Pruning old request logs never resets monthly spend; rejected requests never consume daily quota.
@@ -98,7 +97,7 @@ Without `ADMIN_PASSWORD` it skips the budget check. It never prints a secret.
 
 ### Verified against the deployed dashboard
 
-Run on 2026-12-16 against the latest Production deployment (<https://modelgate-zeta.vercel.app>, deployment `modelgate-e1t91k9v8`, also recorded in `docs/DEPLOYMENT.md`):
+Run on 2026-12-18 against the latest Production deployment (<https://modelgate-zeta.vercel.app>, also recorded in `docs/DEPLOYMENT.md`):
 
 | Check | Command | Result |
 | --- | --- | --- |
@@ -123,7 +122,7 @@ staying up.
 
 - backend: Redis service container, `REDIS_URL` set so real Redis integration tests run, `ruff check`, `ruff format --check`, `pytest`
 - frontend: `npm ci`, `npm test` (Node tests), `npm run typecheck`, `npm run build`
-- browser-smoke: starts postgres, redis, litellm, api and frontend with test-only admin and viewer secrets and runs `node scripts/ui-smoke.mjs` with Chrome (`54` checks, screenshots skipped)
+- browser-smoke: starts postgres, redis, litellm, api and frontend and runs `node scripts/ui-smoke.mjs` with Chrome (`46` checks, screenshots skipped)
 - container: build `backend/Dockerfile`
 
 CI does not call Gemini; live provider tests remain opt-in local checks.
@@ -207,23 +206,20 @@ docker compose up -d --build frontend
 
 # Smoke test against the deployed dashboard (skip screenshot writes)
 BASE_URL=https://modelgate-zeta.vercel.app SKIP_SCREENSHOTS=1 ./scripts/ui-smoke.mjs
-# optional overrides: BASE_URL, API_URL, ADMIN_PASSWORD, VIEWER_PASSWORD, CHROME_PATH, OUT_DIR
+# optional overrides: BASE_URL, API_URL, CHROME_PATH, OUT_DIR
 ```
 
-The UI smoke test covers 54 checks when `VIEWER_PASSWORD` is set (48 without
-it): open dashboard, theme toggle,
-toggle to light and back to dark, page render and skip link on all seven pages,
-desktop horizontal overflow, a custom 404 page, the Overview retry state when
-its API call is blocked and recovery after Retry, dropdown open/select/close by
-mouse and keyboard, the Logs Clear filters action, modal focus and Escape,
-Playground Reset restoring the sample prompt, mobile navigation and dropdown
-bounds at 390px, sign out, viewer sign-in, hidden Playground navigation,
-read-only Teams page, blocked Playground page and `403` from the Playground
-route for viewer sessions, and zero uncaught exceptions or console errors.
+The UI smoke test covers 46 checks: open dashboard, theme toggle, toggle to
+light and back to dark, page render and skip link on all seven pages, desktop
+horizontal overflow, a custom 404 page, the Overview retry state when its API
+call is blocked and recovery after Retry, dropdown open/select/close by mouse
+and keyboard, the Logs Clear filters action, modal focus and Escape, Playground
+Reset restoring the sample prompt, mobile navigation and dropdown bounds at
+390px, and zero uncaught exceptions or console errors.
 
 Security and accounting checks added in the hardening pass:
 
-- Dashboard read APIs (`overview`, `analytics/*`, `logs`, `teams`, `models`) return `401` without an admin token.
+- Dashboard read APIs (`overview`, `analytics/*`, `logs`, `teams`, `models`) are open in this demo build; mutations are audit-logged.
 - Login throttling is atomic and cannot be bypassed by rotating client-IP headers; both IP and global buckets are enforced.
 - Startup rejects empty, placeholder and previously public secrets, reporting only variable names.
 - Monthly spend and daily quotas live in `usage_counters`; log pruning never resets them.
@@ -231,18 +227,17 @@ Security and accounting checks added in the hardening pass:
 - One request reserves a daily slot and estimated maximum cost under a row lock; actual cost settles afterwards so concurrent calls cannot overshoot the budget.
 - Failed streams charge estimated partial tokens and cost; cancelled streams finalize logging in tracked background tasks so rows are not lost.
 - The active-request gauge is owned by ASGI middleware and always returns to zero after success, rejection, stream failure or disconnect.
-- Dashboard reads accept admin or read-only viewer tokens; mutations, audit and Playground reject viewers with `403`.
-- Viewer passwords are optional and validated for length, placeholders and difference from the admin password.
-- Playground calls require an admin session and have a 10-requests/minute per-visitor limit in the Next.js route.
+- The Playground route has a 10-requests/minute per-visitor limit and keeps the demo key server-side.
 - Versioned startup migrations record applied steps; legacy login tables are upgraded in place.
 - `team.create` and `key.create` audit rows store the real target UUID; null updates to required team fields return `422`; duplicate slugs return `409`.
 
 ## 7. Known gaps
 
-- No load test, chaos test, full Playwright suite, visual regression baseline or
-  coverage threshold. Browser behaviour is covered by the 54-check
+- No chaos test, full Playwright suite, visual regression baseline or
+  coverage threshold. Browser behaviour is covered by the 46-check
   headless-Chrome smoke script and five Node tests for the API client.
-- Live-provider Gemini tests are opt-in and skipped in the default 58-passing-test run;
+  `scripts/load-test.py` adds a small local concurrency/rate-limit check.
+- Live-provider Gemini tests are opt-in and skipped in the default 48-passing-test run;
   real Redis integration tests run locally and in CI.
 - CI launches Chrome against a Docker demo stack and provides Redis, but does not
   call Gemini or enforce a coverage threshold.

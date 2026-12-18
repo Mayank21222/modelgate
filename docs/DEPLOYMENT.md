@@ -25,7 +25,7 @@ Generate values now; never commit them.
 | `GEMINI_API_KEY` | Google AI Studio key. Only backend + LiteLLM see it. |
 | `LITELLM_MASTER_KEY` | Long random string, shared by API → LiteLLM. |
 | `ADMIN_PASSWORD` | Strong administrator password for the dashboard. |
-| `VIEWER_PASSWORD` | Optional read-only viewer password. Empty disables viewer access. Must differ from `ADMIN_PASSWORD`. |
+| `VIEWER_PASSWORD` | Legacy optional read-only viewer password. Empty disables viewer access. Not used by the open demo dashboard. |
 | `ADMIN_JWT_SECRET` | ≥ 32 random bytes. Rotating it invalidates sessions. |
 | `DEMO_TEAM_KEY` | A fresh `sk-mg-…` value for the public playground. Must be chosen **before first boot**. |
 | `POSTGRES_PASSWORD` | Local Compose only: password for PostgreSQL and the API URL. |
@@ -277,7 +277,7 @@ If the playground returns `502`/`500`, check that `MODELGATE_API_URL` is reachab
 ## 6. Production checks
 
 - [ ] `ADMIN_PASSWORD`, `ADMIN_JWT_SECRET`, `LITELLM_MASTER_KEY`, `DEMO_TEAM_KEY` are fresh non-placeholder values; API startup succeeds and would fail if any were the old public defaults.
-- [ ] Optional `VIEWER_PASSWORD` is set only when read-only access is wanted, is different from `ADMIN_PASSWORD`, and viewer sessions cannot mutate or use Playground (`403`).
+- [ ] Legacy login build only: optional `VIEWER_PASSWORD` is set only when read-only access is wanted, is different from `ADMIN_PASSWORD`, and viewer sessions cannot mutate or use Playground (`403`). The open demo build does not use it.
 - [ ] Startup logs show migrations applied once; `schema_migrations` contains the expected versions.
 - [ ] `DEMO_TEAM_KEY` is present only in server-side envs; `MODELGATE_DEMO_KEY` on Vercel matches it. The old public demo key returns `401`.
 - [ ] `CORS_ORIGINS` lists the dashboard domain only.
@@ -285,7 +285,7 @@ If the playground returns `502`/`500`, check that `MODELGATE_API_URL` is reachab
 - [ ] `GATEWAY_MODE=auto` and a valid Gemini key produce `mode=live` responses.
 - [ ] A wrong key returns `401`; a disallowed alias returns `403`; burst traffic returns `429`.
 - [ ] Dashboard opens without a token; `/api/playground` works without a token.
-- [ ] `/api/playground` rejects calls without a session (`401`), rejects viewer sessions (`403`) and applies its per-visitor request limit to admin calls.
+- [ ] `/api/playground` is open in this demo build, keeps the demo key server-side and applies its 10-requests/minute per-visitor limit.
 - [ ] Login throttling is atomic and cannot be bypassed by rotating `X-Forwarded-For`/`CF-Connecting-IP`; the front proxy overwrites client-IP headers correctly.
 - [ ] Monthly spend survives pruning old logs; rejected requests do not consume daily quota.
 - [ ] Backend tests cover reservation/concurrency and failed/disconnected stream charging; backend health shows Redis and database ready.
@@ -307,12 +307,12 @@ What is actually deployed and verified:
 | Piece | State | Where |
 | --- | --- | --- |
 | Next.js dashboard | **Deployed** | <https://modelgate-zeta.vercel.app> (Vercel project `modelgate`, team `mayankbits22-2760s-projects`) |
-| FastAPI API | **Not on a permanent host** | Local Docker stack, exposed for the demo through a Cloudflare quick tunnel |
+| FastAPI API | **Not on a permanent host** | Local Docker stack, exposed for the demo through a Cloudflare quick tunnel or the Tunnelmole fallback |
 | LiteLLM proxy | **Not on a permanent host** | Local Docker container `litellm` |
 | PostgreSQL + Redis | **Not managed** | Local Docker containers |
 | Gemini | **Live** | `gemini/gemini-2.5-flash` primary, `gemini-3.5-flash` fallback |
 
-Verified against the public URL (latest Production deployment `modelgate-e1t91k9v8`, aliased to <https://modelgate-zeta.vercel.app>, 2026-12-16):
+Verified against the public URL (latest Production deployment, aliased to <https://modelgate-zeta.vercel.app>, 2026-12-18):
 
 - All seven dashboard pages return `200`; an unknown path returns the custom `404`
   page. The dashboard opens directly in this demo build and offers a light/dark theme toggle.
@@ -323,20 +323,22 @@ Verified against the public URL (latest Production deployment `modelgate-e1t91k9
   navigation and zero console errors.
 - Dashboard read APIs (`/api/overview`, `/api/analytics/*`, `/api/logs`, `/api/teams`,
   `/api/models`) return `200` without a session in the demo build.
-- `POST /api/playground` without a token returns `200` in the demo build.
-  it returns `200`, `mode=live`, `served_model=gemini/gemini-2.5-flash`,
-  `provider=google`, `cost_source=litellm`.
+- `POST /api/playground` without a token returns `200` in the demo build with
+  `mode=live`, `served_model=gemini/gemini-2.5-flash`, `provider=google` and
+  `cost_source=litellm`.
 - The old public default demo key returns `401 revoked_api_key`; the rotated key
   in local `.env` and the updated Vercel `MODELGATE_DEMO_KEY` work, and the old
   stored demo key is marked revoked.
-- Local backend tests: `58 passed, 2 skipped` (two opt-in live Gemini tests);
+- Local backend tests: `48 passed, 2 skipped` (two opt-in live Gemini tests);
   real Redis integration tests pass; frontend Node tests `5 passed`; browser
-  smoke `54/54` locally and against the public URL.
-- Viewer role checks: viewer login returns `scope=viewer`; reads return `200`;
-  team mutation, audit and playground return `403`. Startup migrations `1` and
-  `2` are recorded in `schema_migrations`. Theme toggle switches light/dark and
-  persists per browser.
-- Tunnel helper `./scripts/tunnel-sync.sh --check` reports the healthy tunnel.
+  smoke `46/46` locally and against the public URL.
+- Dashboard authentication is disabled in this demo build; legacy login tests
+  still cover password checks, scoped tokens and throttling. Startup migrations
+  `1` and `2` are recorded in `schema_migrations`. Theme toggle switches
+  light/dark and persists per browser.
+- Tunnel helper `./scripts/tunnel-sync.sh --check` reports the healthy tunnel
+  and prints the current URL; `tunnel-sync.sh --sync-vercel` updates Vercel and
+  redeploys when the hostname changes.
 - `API_URL=<tunnel> ./scripts/demo.py` → normal request, simulated fallback,
   `429` with `Retry-After`, `402 budget_exceeded`, and all four Prometheus
   series present.
@@ -395,9 +397,10 @@ repository owner; no payment was made and no Railway service is claimed.
    ```
 5. Re-run `API_URL=https://<api-host> ./scripts/demo.py` and update this table.
 
-Until step 1 happens, the Cloudflare tunnel is the bridge. It is deliberately
-obvious in the UI: if it stops, the dashboard renders the *"Dashboard cannot
-reach the gateway API"* banner with the URL it tried and a retry button.
+Until step 1 happens, the quick tunnel (Cloudflare, or the Tunnelmole fallback
+when Cloudflare is not reachable) is the bridge. It is deliberately obvious in
+the UI: if it stops, the dashboard renders the *"Dashboard cannot reach the
+gateway API"* banner with the URL it tried and a retry button.
 
 The bridge helper repairs the tunnel and can sync Vercel when the hostname changes:
 
@@ -423,7 +426,8 @@ setting `NEXT_PUBLIC_API_URL` and `MODELGATE_API_URL` in Vercel and redeploying.
 
 Set `CORS_ORIGINS=https://modelgate-zeta.vercel.app` on the API and recreate the
 container (`docker compose up -d --force-recreate api`). A quick-tunnel hostname
-changes on every restart, so this is a demo bridge, not a deployment target.
+changes on every restart, and a Tunnelmole free hostname embeds your public IP,
+so this is a demo bridge, not a deployment target.
 
 ## What is intentionally not included
 
