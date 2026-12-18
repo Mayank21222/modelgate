@@ -126,3 +126,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t modelgate-api:ci backend
+
+  deploy:
+    name: Deploy dashboard to Vercel
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: [backend, frontend, browser-smoke, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: vercel/authenticate-cli-action@v1.0.0
+        with:
+          team: ${{ vars.VERCEL_ORG_ID }}
+      - name: Install Vercel CLI
+        run: npm install --global vercel@latest
+      - name: Pull production settings
+        run: vercel pull --yes --environment=production
+      - name: Build project artifacts
+        run: vercel build --prod
+      - name: Deploy to production
+        run: vercel deploy --prebuilt --prod

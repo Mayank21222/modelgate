@@ -369,17 +369,37 @@ vercel --prod --yes
 
 ### Auto-deploy from GitHub
 
-Vercel can deploy on every push to `main` only when the project is linked to
-the GitHub repo. The CLI attempts below fail with *"You need to add a Login
-Connection to your GitHub account first"* until that account-level connection
-exists. The manual steps are:
+The CI workflow (`.github/workflows/ci.yml`) has a `deploy` job that runs on
+every push to `main` (and on manual `workflow_dispatch`). It waits for the
+backend, frontend, browser smoke and Docker jobs, then runs `vercel pull`,
+`vercel build --prod` and `vercel deploy --prebuilt --prod` in `frontend/`.
 
-1. Open the Vercel dashboard → **Account Settings** → **Login Connections**.
-2. Connect **GitHub** and authorize the Vercel GitHub app for `Mayank21222/modelgate`.
-3. Run `cd frontend && vercel git connect https://github.com/Mayank21222/modelgate.git`
-   (or connect the repo from the project's Git settings).
+Authentication uses GitHub OIDC, so no long-lived Vercel token is stored in
+GitHub. The Vercel team has one CLI OIDC policy (OIDC Policies under
+**Settings → Build and Deployment**):
 
-Until then, deploy from this machine with `cd frontend && vercel --prod --yes`,
+- Claims: `aud=https://github.com/Mayank21222`, `repository=Mayank21222/modelgate`, `ref=refs/heads/main`
+- Project: `modelgate`
+- Commands: `deploy`, `env pull (production)`
+
+GitHub repository variables (not secrets) `VERCEL_ORG_ID` and
+`VERCEL_PROJECT_ID` hold the Vercel team and project IDs. To recreate the
+policy after a team change, run:
+
+```bash
+npx vercel@latest oidc-policies create --scope mayankbits22-2760s-projects \
+  --name github-actions-deploy-modelgate \
+  --issuer https://token.actions.githubusercontent.com \
+  --claim aud=https://github.com/Mayank21222 \
+  --claim repository=Mayank21222/modelgate \
+  --claim ref=refs/heads/main \
+  --command deploy --command "env pull (production)" \
+  --project modelgate
+```
+
+The Vercel project is not linked to GitHub through the Vercel GitHub app
+(`vercel git connect` still needs a Login Connection on the Vercel account).
+Deploys from this machine also work with `cd frontend && vercel --prod --yes`,
 or run `./scripts/tunnel-sync.sh --sync-vercel` after a tunnel URL change.
 
 ### Why the API is not on Vercel
